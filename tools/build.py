@@ -84,6 +84,8 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
         catalog = json.loads(receipt.read_text())
         if catalog.get("cpu") != "broadway" or catalog.get("pc_namespaces") != "preserved":
             raise ValueError("Catalog CPU/PC namespace contract differs")
+        if catalog.get('native_instruction_counters')!=1:
+            raise ValueError('This original-code cache predates instruction accounting; use the original input with --source')
         generated = catalog.get("generated", {})
         if not generated:
             raise ValueError("Catalog receipt lacks generated-source identities")
@@ -188,9 +190,9 @@ def input_bundle(value: Path | None, build: Path, expected: str | None) -> Path 
     if source.suffix.lower() != ".zip":
         raise ValueError("--inputs expects an extracted build bundle or ZIP, not NAND/game files")
     specification = json.loads((ROOT / "tools/build-inputs.json").read_text())
-    expected = (expected or specification.get("archive", {}).get("sha256", "")).lower()
+    expected = (expected or "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
-        raise ValueError("Supply the build archive's --inputs-sha256, or use the archive pinned by this checkout")
+        raise ValueError("Supply the cache archive's --inputs-sha256, or generate from the original with --source")
     if digest(source) != expected:
         raise ValueError("Build-input ZIP checksum differs from this checkout; use its matching bundle or an explicitly verified --inputs-sha256")
     cache = build / "input-cache"
@@ -269,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     game = args.product != "wiillr"
     if args.source:
         if not game or args.inputs_dir:parser.error('--source needs a title product and cannot be combined with --inputs')
+        from provider_provenance import PROVIDERS
+        for definition in args.cmake_definition:
+            name,value=definition.split('=',1)
+            if name in PROVIDERS.values():os.environ[name]=value
         from source_inputs import prepare
         args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs)
     inputs = input_bundle(args.inputs_dir, build, args.inputs_sha256)

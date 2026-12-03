@@ -104,6 +104,13 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
                      'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py','nintendo_lz.py')}}
     import maintainer_tools
     source_identity['overlay_generator_sha256']=digest(maintainer_tools.ROOT/'gen_overlay_module.py')
+    compiler_root=Path(os.environ.get('WIILLR_POWERPC_SOURCE_DIR',ROOT/'external/powerpc-recomp-core'))
+    compiler_files=subprocess.check_output(['git','-C',str(compiler_root),'ls-files','-z','--','src','include','CMakeLists.txt','cmake']).split(b'\0')
+    compiler_identity=hashlib.sha256()
+    for name in sorted(filter(None,compiler_files)):
+        path=compiler_root/os.fsdecode(name)
+        if path.is_file():compiler_identity.update(name+b'\0'+bytes.fromhex(digest(path)))
+    source_identity['compiler_sources_sha256']=compiler_identity.hexdigest()
     key=hashlib.sha256(json.dumps(source_identity,sort_keys=True).encode()).hexdigest()[:20]
     destination=directory/'source-inputs'/key;destination.mkdir(parents=True,exist_ok=True)
     stamp=destination/'inputs.json'

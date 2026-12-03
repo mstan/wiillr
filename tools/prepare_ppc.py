@@ -172,7 +172,7 @@ def main():
         compiler=dict(path=str(compiler),sha256=sha(compiler)),
         generator_sha256=sha(generator),pages={name:v[1] for name,v in pages.items()},
         generated={str(path.relative_to(work)):sha(path) for path in sorted((work/'generated').glob('**/*')) if path.is_file()},
-        cpu='broadway',pc_namespaces='preserved',execution='unrun static candidate',accepted=False)
+        cpu='broadway',pc_namespaces='preserved',native_instruction_counters=1,execution='unrun static candidate',accepted=False)
     (work/'prepared.json').write_text(json.dumps(identity,indent=2)+'\n')
     print(json.dumps(dict(work_root=str(work),variants=len(chunks),accepted=False)))
 if __name__=='__main__':main()

@@ -636,7 +636,7 @@ static int run(int argc, char** argv) {
     const char* execution="discovery-interpreter";
 #endif
     const u64 interpreted=gcn_interpreter_instruction_count();
-    gcn_native_share_report("Wii-PowerPC",steps>=interpreted ? steps-interpreted : 0,interpreted,0);
+    gcn_native_share_report("Wii-PowerPC",gcn_native_retired_instructions,interpreted,0);
     printf("{\"execution\":\"%s\",\"entry\":%u,\"pc\":%u,"
            "\"steps\":%llu,\"interpreter_instructions\":%llu,\"unique_native_misses\":%llu,"
            "\"cycles\":%llu,\"halted\":%s,\"stop_reached\":%s,\"mem1_saved\":%s}\n",

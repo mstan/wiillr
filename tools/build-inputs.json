@@ -4,23 +4,23 @@
   "providers": {
     "gc-wii-core": {
       "path": "deps/gc-wii-core",
-      "revision": "c704fc7d481527d50af7a319b56a528575ee6bc2"
+      "revision": "86177004da1ed94feaa05e5d3d975af4d32c01d2"
     },
     "gc-dsp-core": {
       "path": "deps/gc-wii-core/dsp_lle",
-      "revision": "6405e585cf4c1c04a6190e5332d6e278f1bcc3a0"
+      "revision": "f903cc62f9f65926a7bbcc443060a960f3fdad80"
     },
     "powerpc-recomp-core": {
       "path": "deps/powerpc-recomp-core",
-      "revision": "d1c02607edf5a2f9fa39bb6a58c853858510e74e"
+      "revision": "fa349cac86cb57cc019e2345c2ccdc2a6fdc768d"
     },
     "arm-recomp-core": {
       "path": "deps/arm-recomp-core",
-      "revision": "d14dab0367a0e14495d446600597fb3ba0eb73aa"
+      "revision": "338abb4e10285c7c8589fb5e5c9e837932bec1ec"
     },
     "recomp-ui": {
       "path": "deps/recomp-ui",
-      "revision": "539b4329340e22c2d2d0bf270d5226e4b19ec746"
+      "revision": "f81270c8477c19ba92d7c5d265873b9e91bfacc8"
     },
     "recompcore": {
       "path": "deps/recompcore",
@@ -58,9 +58,5 @@
     "zlib": {
       "acquisition": "Platform package; Aurora uses its pinned donor dependency recipe"
     }
-  },
-  "archive": {
-    "name": "wiillr-release-inputs-20261116-1.zip",
-    "sha256": "8880ac522526b9580daf26b9aca5e568d709a3bb7598939ed86f8f452d6365b7"
   }
 }
