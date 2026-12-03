@@ -459,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     # Record source roots; packaging uses the explicit notices and archives.
     products["source_roots"] = [str(ROOT)] + ([str(Path(product["product_file"]).parent)] if game else []) + ([str(inputs / "deps")] if inputs else [])
     products["inputs_dir"] = str(inputs) if inputs else None
+    products['build_roots']=[str(build),str(cache)]
     cache_path=cpu/'CMakeCache.txt'
     cache={line.split(':',1)[0]:line.split('=',1)[1]
            for line in cache_path.read_text().splitlines()

@@ -36,11 +36,11 @@ from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
 
 
-def members(root: Path) -> dict[str, dict]:
-    require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=2,
-            'Release packaging requires the shared allow-list payload policy')
+def members(root: Path, *, path_policy=None) -> dict[str, dict]:
+    require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
+            'Release packaging requires the shared local-path payload policy')
     return {name:{'bytes':(root/name).stat().st_size,'sha256':digest}
-            for name,digest in release_policy.payload(root).items()}
+            for name,digest in release_policy.payload(root,path_policy=path_policy).items()}
 
 
 def require_player_build(products: dict, build: Path, executable: Path | None) -> None:
@@ -56,8 +56,8 @@ def require_player_build(products: dict, build: Path, executable: Path | None) -
                 'Native executable differs from the recorded player build')
 
 
-def archive(stage: Path, output: Path, platform: str) -> dict:
-    expected = members(stage)
+def archive(stage: Path, output: Path, platform: str, *, path_policy=None) -> dict:
+    expected = members(stage,path_policy=path_policy)
     require(expected, "Package is empty")
     epoch = max(315532800, int(os.environ.get("SOURCE_DATE_EPOCH", "946684800")))
     partial = output.with_name(output.name + ".part")
@@ -91,7 +91,7 @@ def archive(stage: Path, output: Path, platform: str) -> dict:
             for name, e in expected.items():
                 with z.open(prefix + name) as f:
                     require(stream_sha(f) == e["sha256"], f"ZIP content differs: {name}")
-    require(members(stage) == expected, "Staging files changed during packaging")
+    require(members(stage,path_policy=path_policy) == expected, "Staging files changed during packaging")
     os.replace(partial, output)
     return {"archive": output.name, "sha256": sha(output), "bytes": output.stat().st_size, "files": expected}
 
@@ -128,6 +128,12 @@ def main(argv=None):
     require_player_build(products,build,args.native_exe)
     def path(value):
         p = Path(value); return p.resolve() if p.is_absolute() else (build / p).resolve()
+    require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
+            'Release packaging requires the shared local-path payload policy')
+    sources=[repo,engine,*[path(value) for value in products.get('source_roots',[])]]
+    sources.extend(path(row['path']) for row in products.get('providers',{}).values() if row.get('path'))
+    path_policy=release_policy.local_paths(source_roots=sources,
+        build_roots=[build,output,*[path(value) for value in products.get('build_roots',[])]])
     dirs = [path(p) for p in products.get("dependency_dirs", [])]
     dirs += [build / "bin"]
     if inputs:
@@ -222,7 +228,7 @@ def main(argv=None):
             if game:
                 run([tool("codesign"), "--force", "--deep", "--sign", "-", str(app)])
                 run([tool("codesign"), "--verify", "--deep", "--strict", str(app)])
-        report = archive(stage, artifact, args.platform)
+        report = archive(stage, artifact, args.platform,path_policy=path_policy)
         report.update(product=args.product, version=args.version, platform=args.platform, arch=args.arch, dependency_closure=closure)
         artifact.with_name(artifact.name + ".manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: report[key] for key in ("archive", "sha256", "bytes", "dependency_closure")}))
