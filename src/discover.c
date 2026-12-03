@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Original-image runner; native code is preferred, with counted CPU fallback. */
 #include "wiillr/dol.h"
+#include "gcnllr/native_share.h"
 #include "wiillr/machine.h"
 #include "wiillr/boot.h"
 #include "wiillr/disc.h"
@@ -553,6 +554,7 @@ static int run(int argc, char** argv) {
     int saved = !dump_requested || (wii_gx_output_prepare(&gx,0,cpu.ram_size) && dump(argv[3], cpu.ram, cpu.ram_size));
     wii_control_stop(control);
     wii_diagnostics_end();
+    gcn_native_share_report("Wii-ARM-IOS",0,0,WIILLR_IOS_NATIVE);
     printf("{\"ios_provider\":\"%s\",\"native_operations\":%llu,\"ARM_interpreter_instructions\":0,\"stm_event_waiting\":%s}\n",
            WIILLR_IOS_NATIVE ? "native-development":"none",(unsigned long long)machine.ios.operations,
            machine.ios.event_waiting ? "true":"false");
@@ -592,6 +594,7 @@ static int run(int argc, char** argv) {
     gcn_host_audio_stop();
     if (machine.dsp.engine) {
         GcnDspEngineStats stats=gcn_dsp_engine_stats(machine.dsp.engine);
+        gcn_native_share_report("Wii-sound-DSP",stats.native_instructions,stats.interpreter_instructions,stats.provider==1);
         printf("{\"dsp_provider\":%u,\"native\":%llu,\"interpreter\":%llu,\"misses\":%llu,\"failed\":%u}\n",
                stats.provider,(unsigned long long)stats.native_instructions,
                (unsigned long long)stats.interpreter_instructions,(unsigned long long)stats.misses,stats.failed);
@@ -632,6 +635,8 @@ static int run(int argc, char** argv) {
 #else
     const char* execution="discovery-interpreter";
 #endif
+    const u64 interpreted=gcn_interpreter_instruction_count();
+    gcn_native_share_report("Wii-PowerPC",steps>=interpreted ? steps-interpreted : 0,interpreted,0);
     printf("{\"execution\":\"%s\",\"entry\":%u,\"pc\":%u,"
            "\"steps\":%llu,\"interpreter_instructions\":%llu,\"unique_native_misses\":%llu,"
            "\"cycles\":%llu,\"halted\":%s,\"stop_reached\":%s,\"mem1_saved\":%s}\n",

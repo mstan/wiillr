@@ -11,7 +11,16 @@ DONORS={
     'bluewake':'https://github.com/chrissotraidis/bluewake.git',
 }
 
-def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str,expected_boot:str):
+def decode_program(raw:bytes,description:dict)->bytes:
+    if hashlib.sha1(raw).hexdigest()!=description['sha1']:raise ValueError('Unsupported original program content')
+    if description.get('compression')=='lz11':
+        from nintendo_lz import decompress
+        if not raw or raw[0]!=0x11:raise ValueError('Original program compression differs')
+        return decompress(raw)
+    if description.get('compression') is None:return raw
+    raise ValueError('Unsupported program compression')
+
+def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str,expected_boot:str,program:dict|None=None):
     from install_wad import decrypt,signature_base
     from wii_inputs import wad_metadata
     info=wad_metadata(source)
@@ -25,18 +34,20 @@ def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str,e
     key=key_file.read_bytes()
     if len(key)!=16:raise ValueError('Invalid imported system data')
     title_key=decrypt(key,title.to_bytes(8,'big')+bytes(8),ticket[base+0x7f:base+0x8f]);del key
-    offset=sections['content']['offset'];end=offset+sections['content']['size'];boot=None
+    offset=sections['content']['offset'];end=offset+sections['content']['size'];boot=None;selected=None
     for item in info['contents']:
         amount=(item['size']+15)&~15
         if offset+amount>end:raise ValueError('Truncated channel content')
         content=decrypt(title_key,item['index'].to_bytes(2,'big')+bytes(14),raw[offset:offset+amount])[:item['size']]
         if hashlib.sha1(content).hexdigest()!=item['sha1']:raise ValueError('Original channel content hash differs')
         if item['index']==info['boot_index']:boot=content
+        if program and item['index']==program['content_index']:selected=decode_program(content,program)
         offset+=(amount+63)&~63
     del title_key
     if boot is None:raise ValueError('Original channel has no boot content')
     if hashlib.sha1(boot).hexdigest()!=expected_boot:raise ValueError('Select the supported original retail channel; patches are runtime mods')
-    output.write_bytes(boot)
+    if program and selected is None:raise ValueError('Original channel program content is missing')
+    output.write_bytes(selected if program else boot)
     return {'kind':'wad','sha256':digest(source),'title_id':info['title_id'],'boot_sha256':digest(output)}
 
 def checkout(destination:Path,url:str,revision:str):
@@ -44,14 +55,58 @@ def checkout(destination:Path,url:str,revision:str):
     from source_checkout import checkout_exact
     return checkout_exact(destination,url,revision)
 
+def original_programs(product:dict,directory:Path)->list[dict]:
+    """Every composed title supplies its original-program identity as data."""
+    from provider_provenance import resolve_consumer
+    descriptions=[product]
+    for provider in resolve_consumer(product,directory/'source-providers').values():
+        path=Path(provider['path'])/'product.json'
+        descriptions.append(json.loads(path.read_text(encoding='utf-8')))
+    result=[]
+    for description in descriptions:
+        relative=Path(description['package']['Boot'])
+        if relative.is_absolute() or '..' in relative.parts or len(relative.parts)!=5 or relative.parts[0]!='title':
+            raise ValueError('Invalid title boot path')
+        title=(relative.parts[1]+relative.parts[2]).lower()
+        expected=description.get('original',{}).get('boot_sha1','')
+        if not re.fullmatch('[0-9a-f]{16}',title) or not re.fullmatch('[0-9a-f]{40}',expected):
+            raise ValueError('Each composed title must declare its original program identity')
+        original=description['original']
+        row={'title_id':title,'boot_sha1':expected,'program':original.get('program'),
+             'code_ranges':original.get('code_ranges',[])}
+        if row['program'] and (not re.fullmatch('[0-9a-f]{40}',row['program'].get('sha1','')) or
+                               not isinstance(row['program'].get('content_index'),int)):
+            raise ValueError('Invalid original program content identity')
+        if any(old['title_id']==title and old!=row for old in result):
+            raise ValueError('Conflicting original program identities')
+        if row not in result:result.append(row)
+    return result
+
 def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->Path:
     source=source.resolve(strict=True);directory=directory.resolve();directory.mkdir(parents=True,exist_ok=True)
-    expected_boot=product.get('original',{}).get('boot_sha1','')
-    if not re.fullmatch('[0-9a-f]{40}',expected_boot):raise ValueError('The title must declare its original boot identity')
-    destination=directory/'source-inputs';destination.mkdir(exist_ok=True)
-    stamp=destination/'inputs.json'
+    programs=original_programs(product,directory)
+    channel=source.is_file() and source.suffix.lower()=='.wad'
+    if channel and backup is None:raise ValueError('Channel preparation needs your original BootMii system backup')
+    system=(backup.resolve(strict=True) if channel else source)
+    from wii import boot_content
+    directory_programs=[]
+    if system.is_dir():
+        for program in programs:
+            content,tmd,metadata=boot_content(system,program['title_id'])
+            directory_programs.append({'title_id':program['title_id'],'boot_sha256':digest(content),'tmd_sha256':digest(tmd)})
+            if program['program']:
+                item=next(c for c in metadata['contents'] if c['index']==program['program']['content_index'])
+                path=content.parent/(item['id']+'.app')
+                directory_programs[-1]['program_sha256']=digest(path)
     source_identity={'path':str(source),'sha256':digest(source) if source.is_file() else None,
-                     'boot':product['package']['Boot'],'original_boot_sha1':expected_boot,'generator_sha256':digest(Path(__file__))}
+                     'system_sha256':digest(system) if system.is_file() else None,
+                     'programs':programs,'directory_programs':directory_programs,
+                     'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py','nintendo_lz.py')}}
+    import maintainer_tools
+    source_identity['overlay_generator_sha256']=digest(maintainer_tools.ROOT/'gen_overlay_module.py')
+    key=hashlib.sha256(json.dumps(source_identity,sort_keys=True).encode()).hexdigest()[:20]
+    destination=directory/'source-inputs'/key;destination.mkdir(parents=True,exist_ok=True)
+    stamp=destination/'inputs.json'
     if stamp.exists():
         previous=json.loads(stamp.read_text())
         if previous.get('recipe',{}).get('input')!=source_identity:raise ValueError('Source-input cache belongs to another original input')
@@ -68,41 +123,57 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
     import maintainer_tools
     from native_toolchain import select
     environment,compiler_options=select(os.environ)
+    from provider_provenance import PROVIDERS,resolve,cmake_definitions
+    definitions=[name+'='+os.environ[name] for name in PROVIDERS.values() if os.environ.get(name)]
+    definitions+=['WIILLR_DSP_DONOR_SOURCE='+str(destination/'deps/recompcore'),
+                  'WIILLR_DSP_HOST_SOURCE='+str(destination/'deps/bluewake')]
+    providers=resolve(ROOT,None,False,definitions)
     run(['cmake','-S',str(ROOT),'-B',str(tools),'-G','Ninja','-C',str(ROOT/'cmake/ReleaseBuild.cmake'),
          '-DWIILLR_RELEASE_PRODUCT=wiillr','-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',
+         '-DWIILLR_SOURCE_TOOLS_ONLY=ON',
          *compiler_options,
-         '-DWIILLR_DSP_DONOR_SOURCE='+str(destination/'deps/recompcore'),
-         '-DWIILLR_DSP_HOST_SOURCE='+str(destination/'deps/bluewake')],environment=environment)
+         *['-D'+value for value in cmake_definitions(providers)]],environment=environment)
     run(['cmake','--build',str(tools),'--parallel',str(jobs),'--target','dolrecomp','wiillr-nand-setup'],environment=environment)
     setup=find_tool(tools,'wiillr-nand-setup',extension)
     compiler=find_tool(tools,'dolrecomp',extension)
-    boot=destination/'original-boot.dol'
-    relative=Path(product['package']['Boot'])
-    if relative.is_absolute() or '..' in relative.parts or len(relative.parts)<5:raise ValueError('Invalid title boot path')
-    title=relative.parts[1]+relative.parts[2]
-    if source.is_file() and source.suffix.lower()=='.wad':
-        if backup is None:raise ValueError('Channel preparation needs your original BootMii system backup')
-        key=destination/'build-key.pending'
-        if key.exists():raise ValueError('A previous key import needs review before resuming')
-        try:
-            run([str(setup),'import-system-key',str(backup.resolve(strict=True)),str(key)])
-            original=original_wad_boot(source,key,boot,title,expected_boot)
-        finally:
-            if key.exists():key.unlink()
-    else:
-        from wii import boot_content
-        nand=source
-        if source.is_file():
-            nand=directory/'source-nand'
-            run([str(setup),'import',str(source),str(nand)])
-        content,_,metadata=boot_content(nand,title)
-        original_bytes=content.read_bytes()
-        if hashlib.sha1(original_bytes).hexdigest()!=expected_boot:raise ValueError('Select the supported original system backup; patches are runtime mods')
-        boot.write_bytes(original_bytes)
-        original={'kind':'nand','title_id':metadata['title_id'],'boot_sha256':digest(boot)}
+    # Both products compose their partner's native code. Read those original
+    # programs from the same system backup, never from a private catalog.
+    nand=system
+    if system.is_file():
+        nand=directory/'source-nand'
+        if not nand.exists():run([str(setup),'import',str(system),str(nand)])
+    from wii import boot_content
+    originals=[];boots=[]
+    for index,program in enumerate(programs):
+        title=program['title_id'];expected_boot=program['boot_sha1']
+        boot=destination/('original-'+title+'.dol')
+        if channel and index==0:
+            key=destination/'build-key.pending'
+            if key.exists():raise ValueError('A previous key import needs review before resuming')
+            try:
+                run([str(setup),'import-system-key',str(system),str(key)])
+                original=original_wad_boot(source,key,boot,title,expected_boot,program['program'])
+            finally:
+                if key.exists():key.unlink()
+        else:
+            content,tmd,metadata=boot_content(nand,title)
+            original_bytes=content.read_bytes()
+            if hashlib.sha1(original_bytes).hexdigest()!=expected_boot:
+                raise ValueError('Select a backup containing the supported original program '+title)
+            if program['program']:
+                item=next(c for c in metadata['contents'] if c['index']==program['program']['content_index'])
+                if item['flags']&0x8000:raise ValueError('Original executable content must be title-owned')
+                content_program=content.parent/(item['id']+'.app');raw=content_program.read_bytes()
+                if len(raw)!=item['size'] or hashlib.sha1(raw).hexdigest()!=item['sha1']:raise ValueError('Original executable differs from its metadata')
+                original_bytes=decode_program(raw,program['program'])
+            boot.write_bytes(original_bytes)
+            original={'kind':'nand','title_id':metadata['title_id'],'tmd_sha256':digest(tmd),'boot_sha256':digest(boot)}
+        originals.append(original);boots.extend(['--dol',str(boot)])
+        for start,end in program['code_ranges']:
+            boots.extend(['--program-code-range',str(boot),str(start),str(end)])
     catalog=destination/'catalog'
     if catalog.exists():raise ValueError('Incomplete catalog retained; use prepare_ppc directly to diagnose it')
-    run([sys.executable,str(ROOT/'tools/prepare_ppc.py'),'--dol',str(boot),'--compiler',str(compiler),'--work-root',str(catalog)])
+    run([sys.executable,str(ROOT/'tools/prepare_ppc.py'),*boots,'--compiler',str(compiler),'--work-root',str(catalog)])
     files={str(p.relative_to(destination)).replace('\\','/'):digest(p)
            for p in catalog.rglob('*') if p.is_file() and 'temp' not in p.relative_to(catalog).parts}
     for name,url in DONORS.items():
@@ -115,6 +186,6 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
     nested=destination/specification['providers']['recompcore-xxhash']['path']
     sources[specification['providers']['recompcore-xxhash']['path']]={'commit':subprocess.check_output(['git','-C',str(nested),'rev-parse','HEAD'],text=True).strip()}
     value={'schema':1,'files':files,'sources':sources,'catalog':{'path':'catalog','prepared_sha256':digest(catalog/'prepared.json')},
-           'recipe':{'name':'original-channel-v1','input':source_identity,'original':original,'generator_sha256':digest(Path(__file__))}}
+           'recipe':{'name':'original-programs-v2','input':source_identity,'originals':originals,'generator_sha256':digest(Path(__file__))}}
     pending=stamp.with_suffix('.pending');pending.write_text(json.dumps(value,indent=2)+'\n');pending.replace(stamp)
     return destination

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/starlet.hpp"
+#include "gcnllr/native_share.h"
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -51,8 +52,10 @@ int main(int argc,char** argv) {
         std::printf("{\"execution\":\"ARM-discovery-interpreter\",\"instructions\":%llu,\"cycles\":%llu,\"pc\":%u,\"swi_entries\":%llu,\"limited\":true}\n",
                     static_cast<unsigned long long>(retired),static_cast<unsigned long long>(cycles),machine.cpu.R[15],
                     static_cast<unsigned long long>(machine.swi_entries()));
+        gcn_native_share_report("Wii-ARM-IOS",0,retired,0);
         return 0;
     }catch(const std::exception& error) {
+        gcn_native_share_report("Wii-ARM-IOS",0,retired,0);
         std::fprintf(stderr,"%s\n",error.what());
         std::printf("{\"execution\":\"ARM-discovery-interpreter\",\"instructions\":%llu,\"cycles\":%llu,\"pc\":%u,\"lr\":%u,\"swi_entries\":%llu,\"irq_entries\":%llu,\"undefined_entries\":%llu,\"stopped\":true}\n",
                     static_cast<unsigned long long>(retired),static_cast<unsigned long long>(cycles),pc,lr,

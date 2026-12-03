@@ -69,8 +69,10 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
             if recorded != provider["revision"]:
                 raise ValueError("Source provider revision differs: " + provider["path"])
         recipe=manifest.get('recipe',{})
-        if recipe.get('name')=='original-channel-v1':
-            if not isinstance(recipe.get('original',{}).get('boot_sha256'),str):raise ValueError('Missing original boot identity')
+        if recipe.get('name') in ('original-channel-v1','original-programs-v2'):
+            originals=recipe.get('originals',[recipe.get('original',{})])
+            if not originals or any(not isinstance(row.get('boot_sha256'),str) for row in originals):
+                raise ValueError('Missing original boot identity')
             catalog_spec=manifest.get('catalog')
         else:
             catalog_spec = catalog_spec or specification.get("catalog")
@@ -244,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source",type=Path,help="Original channel WAD, BootMii backup or extracted NAND; generate a source catalog")
     parser.add_argument("--system-backup",type=Path,help="Original BootMii backup for reading the channel decryption key")
     parser.add_argument("--check", action="store_true", help="Check inputs and basic build prerequisites without compiling or packaging")
+    parser.add_argument("--configure-only",action="store_true",help="Generate and configure this product without compiling or packaging it")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--arch")
     parser.add_argument("--no-package", action="store_true")
@@ -290,8 +293,12 @@ def main(argv: list[str] | None = None) -> int:
     if marker.exists():
         previous = json.loads(marker.read_text())
         previous.pop("version", None)  # Package labels do not affect compiled objects.
-        if previous != config:
-            raise ValueError("This build directory belongs to a different product/architecture/input configuration")
+        if any(previous.get(key)!=config.get(key) for key in ('product','arch','product_file')):
+            raise ValueError("This build directory belongs to a different product or architecture")
+        # Inputs and source revisions legitimately change during incremental
+        # development. CMake reconfigures their explicit paths below; retain
+        # the build tree and update its truthful provenance instead of asking
+        # for a clean build after each source or preparation fix.
     marker.write_text(json.dumps(config, indent=2) + "\n")
     common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
               *gpu_compiler,
@@ -353,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
          *("-D" + definition for definition in cmake_definitions(providers)),
          *("-D" + definition for definition in args.cmake_definition), *product_definition],environment=gpu_environment)
     verify_cache(cpu / "CMakeCache.txt", providers)
+    if args.configure_only:
+        print('Product generation and configuration complete; no title compilation or package created.',flush=True)
+        return 0
     targets = ["wiillr-native"] if game else list(TOOLS)
     run(["cmake", "--build", str(cpu), "--config", "Release", "--parallel", str(args.jobs), "--target", *targets],environment=gpu_environment)
     extension = ".exe" if os.name == "nt" else ""

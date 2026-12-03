@@ -30,6 +30,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from product import load as load_product
 import maintainer_tools
+import release_policy
 from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
     sha, stream_sha, run, tool, regular, copy_file, copy_tree, lookup, PE,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
@@ -108,6 +109,9 @@ def main(argv=None):
     require(args.platform is not None, "Supply --platform for this packaging host")
     require(re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", args.version), "Invalid release version")
     repo = (args.repo or (args.product_file.parent if args.product_file else Path(__file__).resolve().parents[1])).resolve()
+    release_policy.default_source(repo)
+    engine = Path(__file__).resolve().parents[1]
+    if engine != repo:release_policy.default_source(engine,detached=True)
     build = args.build_dir.resolve(); output = args.output_dir.resolve()
     require(args.arch != "universal" or args.platform == "macos", "Universal packaging is macOS-only")
     inputs = args.inputs_dir.resolve() if args.inputs_dir else None
