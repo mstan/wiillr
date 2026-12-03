@@ -43,8 +43,8 @@ local game storage. The player selects the supported Mega Man 9 (USA) game WAD,
 clicks Import game WAD, then adds the optional DLC WAD on the main screen.
 Imports preserve original tickets and metadata and verify decrypted content hashes;
 unsupported boot revisions are rejected. No game, NAND or DSP firmware is
-included in this package. A package-supplied common-key input is used by the
-native importer; it is not a source-repository input. The HLE audio build runs
+included in this package. System information needed by the native importer is
+derived internally from the player's original BootMii Wii backup. The HLE audio build runs
 without DSP ROM/coefficient files using its coefficient-free resampling path.
 
 ```ini

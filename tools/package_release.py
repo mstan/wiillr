@@ -15,7 +15,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
 import stat
@@ -37,17 +37,23 @@ from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
 
 
 def members(root: Path) -> dict[str, dict]:
-    result = {}
-    for p in sorted(root.rglob("*")):
-        require(not p.is_symlink() and not (hasattr(p, "is_junction") and p.is_junction()), f"Linked package member: {p}")
-        if p.is_file():
-            name = p.relative_to(root).as_posix()
-            require("\\" not in name and not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts,
-                    f"Non-portable archive path: {name}")
-            require(not any(part.lower() in {"nand", "firmware", "private", "saves", "users", ".git"} for part in p.relative_to(root).parts), f"Forbidden payload: {name}")
-            require(p.name.lower() not in {"nand.bin", "keys.bin", "otp.bin", "seeprom.bin", "wii-common-key.bin", "dsp_rom.bin", "dsp_coef.bin", "config.ini", "rom.cfg", "boot.cfg", "peripherals.cfg", "game.log"}, f"Forbidden payload: {name}")
-            result[name] = {"bytes": p.stat().st_size, "sha256": sha(p)}
-    return result
+    require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=2,
+            'Release packaging requires the shared allow-list payload policy')
+    return {name:{'bytes':(root/name).stat().st_size,'sha256':digest}
+            for name,digest in release_policy.payload(root).items()}
+
+
+def require_player_build(products: dict, build: Path, executable: Path | None) -> None:
+    configuration=products.get('release_configuration',{})
+    require(configuration.get('build_type')=='Release','Release packaging requires a Release build')
+    require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
+            'Development and diagnostic builds cannot be released')
+    cache=build/'cpu/CMakeCache.txt'
+    require(cache.is_file() and sha(cache)==configuration.get('cpu_cache_sha256'),
+            'Build configuration changed after compilation')
+    if executable is not None:
+        require(executable.is_file() and sha(executable)==products.get('native_sha256'),
+                'Native executable differs from the recorded player build')
 
 
 def archive(stage: Path, output: Path, platform: str) -> dict:
@@ -118,6 +124,8 @@ def main(argv=None):
     metadata = build / "build-products.json"
     require(metadata.is_file(), f"Missing explicit build metadata: {metadata}")
     products = json.loads(metadata.read_text(encoding="utf-8"))
+    if args.product!='wiillr':require(args.native_exe is not None,'Game packaging needs its native executable')
+    require_player_build(products,build,args.native_exe)
     def path(value):
         p = Path(value); return p.resolve() if p.is_absolute() else (build / p).resolve()
     dirs = [path(p) for p in products.get("dependency_dirs", [])]
