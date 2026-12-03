@@ -64,7 +64,6 @@ def main():
     parser.add_argument("--output-dir",type=Path,required=True)
     parser.add_argument("--version",required=True)
     parser.add_argument("--jobs",type=int,default=2)
-    parser.add_argument("--common-key",type=Path)
     args=parser.parse_args()
     name=json.loads(args.product_file.read_text())["engine_product"] if args.product_file else "wiillr"
     product=load_product(args.product_file,name)
@@ -73,7 +72,6 @@ def main():
              "--version",args.version,"--jobs",str(args.jobs)]
     if args.product_file: command += ["--product-file",str(args.product_file)]
     if args.inputs_dir: command += ["--inputs-dir",str(args.inputs_dir)]
-    if args.common_key: command += ["--common-key",str(args.common_key)]
     subprocess.run(command,check=True)
     host={"win32":"windows","linux":"linux","darwin":"macos"}[sys.platform]
     arch={"amd64":"x86_64","aarch64":"arm64"}.get(platform.machine().lower(),platform.machine().lower())

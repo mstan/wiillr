@@ -84,12 +84,8 @@ def stage_developer_bundle(repo: Path, build_dir: Path, stage: Path, version: st
     if screenshot.is_file():
         copies.append((screenshot, Path("docs/images/wiillr-tools.png")))
     for name in ("debug_transport.py", "artifact_closure.py"):
-        copies.append((repo / "external/gcnllr-tools/tools" / name,
-                       payload / "external/gcnllr-tools/tools" / name))
-    copies.append((repo / "external/gcnllr-tools/licenses/wiillr-tools-COPYING",
-                   payload / "external/gcnllr-tools/licenses/wiillr-tools-COPYING"))
-    copies.append((repo / "external/gcnllr-tools/LICENSE",
-                   payload / "external/gcnllr-tools/LICENSE"))
+        copies.append((core / "tools" / name,
+                       payload / "external/gc-wii-core/tools" / name))
     for name in NATIVE_TOOLS:
         binary = _native_tool(build_dir, name)
         if binary is not None:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build a native product using pinned source inputs; never generate title code."""
+"""Build a native product from original files and pinned public source."""
 from __future__ import annotations
 
 import argparse
@@ -46,7 +46,7 @@ def below(root: Path, value: str) -> Path:
 def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = None) -> dict:
     if inputs is None:
         if game:
-            raise ValueError("Game builds require --inputs-dir with the verified private catalog and donor sources")
+            raise ValueError("Game builds require --source with the original image, or --inputs-dir with verified generated inputs")
         return {}
     specification = json.loads((ROOT / "tools/build-inputs.json").read_text())
     manifest_path = inputs / specification["private_input_manifest"]
@@ -63,11 +63,19 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
         if index % 1000 == 0:
             print(f"  Checked {index:,}/{total:,} files", flush=True)
     if game:
-        for provider in specification["providers"].values():
+        for name in ("recompcore", "recompcore-xxhash", "bluewake"):
+            provider = specification["providers"][name]
             recorded = manifest.get("sources", {}).get(provider["path"], {}).get("commit")
             if recorded != provider["revision"]:
                 raise ValueError("Source provider revision differs: " + provider["path"])
-        catalog_spec = catalog_spec or specification.get("catalog")
+        recipe=manifest.get('recipe',{})
+        if recipe.get('name') in ('original-channel-v1','original-programs-v2'):
+            originals=recipe.get('originals',[recipe.get('original',{})])
+            if not originals or any(not isinstance(row.get('boot_sha256'),str) for row in originals):
+                raise ValueError('Missing original boot identity')
+            catalog_spec=manifest.get('catalog')
+        else:
+            catalog_spec = catalog_spec or specification.get("catalog")
         if not catalog_spec:
             raise ValueError("The consumer must supply its qualified catalog identity")
         receipt = below(inputs, catalog_spec["path"] + "/prepared.json")
@@ -76,13 +84,15 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
         catalog = json.loads(receipt.read_text())
         if catalog.get("cpu") != "broadway" or catalog.get("pc_namespaces") != "preserved":
             raise ValueError("Catalog CPU/PC namespace contract differs")
+        if catalog.get('native_instruction_counters')!=1:
+            raise ValueError('This original-code cache predates instruction accounting; use the original input with --source')
         generated = catalog.get("generated", {})
         if not generated:
             raise ValueError("Catalog receipt lacks generated-source identities")
         for name, expected in generated.items():
             if digest(below(receipt.parent, name)) != expected:
                 raise ValueError(f"Changed catalog source: {name}")
-        for name in ("recompcore", "bluewake", "recomp-ui"):
+        for name in ("recompcore", "bluewake"):
             if not (inputs / specification["providers"][name]["path"]).is_dir():
                 raise ValueError(f"Missing pinned source provider: {name}")
     return {"manifest_sha256": digest(manifest_path), "files": len(manifest["files"]),
@@ -91,47 +101,11 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
 
 
 def windows_gpu_environment(arch: str) -> tuple[dict[str, str], list[str]]:
-    """Use the Windows SDK's C++ ABI for Dawn, independently of the CPU compiler."""
-    installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio/Installer/vswhere.exe"
-    if not installer.is_file():
-        raise ValueError("Windows graphics builds require Visual Studio C++ tools, LLVM and the Windows SDK")
-    installations = json.loads(subprocess.check_output(
-        [str(installer), "-all", "-products", "*", "-requires",
-         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-format", "json"], text=True))
-    candidates = [Path(item["installationPath"]) for item in installations
-                  if (Path(item["installationPath"]) / "VC/Tools/Llvm/x64/bin/clang++.exe").is_file()]
-    if not candidates:
-        raise ValueError("Install Visual Studio's C++ tools, LLVM and Windows SDK for the native graphics build")
-    install = candidates[-1]
-    compiler = install / "VC/Tools/Llvm/x64/bin"
-    setup = install / "VC/Auxiliary/Build" / ("vcvarsamd64_arm64.bat" if arch == "arm64" else "vcvars64.bat")
-    environment = dict(os.environ)
-    # CPU dependency prefixes may contain MinGW CRT headers and libraries.
-    # The native GPU dependency recipe selects its own matching packages.
-    environment.pop("CMAKE_PREFIX_PATH", None)
-    environment["PATH"] = os.pathsep.join(part for part in environment["PATH"].split(os.pathsep)
-                                          if "msys64" not in part.lower() and not any(c in part for c in '\"()'))
-    command = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/cmd.exe"
-    output = subprocess.check_output(f'"{command}" /d /c ""{setup}" >nul 2>&1 && set"',
-                                     text=True, env=environment)
-    for line in output.splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name:
-            environment[name.upper()] = value
-    cmake_directory = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "CMake/bin"
-    if not (cmake_directory / "cmake.exe").is_file():
-        cmake_directory = install / "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin"
-    if not (cmake_directory / "cmake.exe").is_file():
-        raise ValueError("Install native Windows CMake for the graphics build")
-    ninja = install / "Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja"
-    environment["PATH"] = os.pathsep.join(map(str, (compiler, cmake_directory, ninja))) + os.pathsep + environment["PATH"]
-    environment["CMAKE"] = str(cmake_directory / "cmake.exe")
-    options = ["-DCMAKE_C_COMPILER=" + str(compiler / "clang.exe"),
-               "-DCMAKE_CXX_COMPILER=" + str(compiler / "clang++.exe")]
-    if arch == "arm64":
-        options += ["-DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc",
-                    "-DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc"]
-    return environment, options
+    if arch!='x86_64':raise ValueError('Use a native MinGW-w64 host for this Windows target')
+    import maintainer_tools
+    from native_toolchain import select
+    return select(os.environ)
+
 
 
 def run(argv: list[str], environment: dict[str, str] | None = None) -> None:
@@ -216,9 +190,9 @@ def input_bundle(value: Path | None, build: Path, expected: str | None) -> Path 
     if source.suffix.lower() != ".zip":
         raise ValueError("--inputs expects an extracted build bundle or ZIP, not NAND/game files")
     specification = json.loads((ROOT / "tools/build-inputs.json").read_text())
-    expected = (expected or specification.get("archive", {}).get("sha256", "")).lower()
+    expected = (expected or "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
-        raise ValueError("Supply the build archive's --inputs-sha256, or use the archive pinned by this checkout")
+        raise ValueError("Supply the cache archive's --inputs-sha256, or generate from the original with --source")
     if digest(source) != expected:
         raise ValueError("Build-input ZIP checksum differs from this checkout; use its matching bundle or an explicitly verified --inputs-sha256")
     cache = build / "input-cache"
@@ -245,7 +219,7 @@ def input_bundle(value: Path | None, build: Path, expected: str | None) -> Path 
     return destination
 
 
-def preflight(inputs: Path | None, game: bool) -> list[str]:
+def preflight(providers: dict, game: bool) -> list[str]:
     missing = []
     for command, label in ((os.environ.get("CMAKE", "cmake"), "CMake 3.25+"), ("ninja", "Ninja")):
         if not shutil.which(command):
@@ -256,28 +230,30 @@ def preflight(inputs: Path | None, game: bool) -> list[str]:
     if game:
         names.append("recomp-ui")
     for name in names:
-        bundled = inputs / "deps" / name if inputs else None
-        source = bundled if bundled and (bundled / "CMakeLists.txt").is_file() else ROOT / "external" / name
+        source = Path(providers[name]["path"])
         if not (source / "CMakeLists.txt").is_file():
-            missing.append("Missing source component " + name + ": initialize the pinned submodule or supply its source in a build-input bundle")
+            missing.append("Missing source component " + name + ": initialize its pinned submodule or supply an explicit source checkout")
     return missing
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product", default="wiillr", help="Build preset (default: developer tools)")
-    parser.add_argument("--version", type=release_version, default=project_version(), help="Package label (default: engine project version)")
+    parser.add_argument("--version", type=release_version, help="Package label (default: consumer version)")
     parser.add_argument("--build-dir", type=Path, help="Working files (default: build/PRODUCT/HOST-ARCH)")
+    parser.add_argument("--cache-dir", type=Path, help="Shared immutable sources and GPU build cache")
     parser.add_argument("--output-dir", type=Path, help="Archives (default: dist)")
     parser.add_argument("--inputs", "--inputs-dir", dest="inputs_dir", type=Path, help="Verified build-input directory or ZIP; not runtime NAND/game data")
     parser.add_argument("--inputs-sha256", help="Expected SHA-256 for a different trusted build-input ZIP")
+    parser.add_argument("--source",type=Path,help="Original channel WAD, BootMii backup or extracted NAND; generate a source catalog")
+    parser.add_argument("--system-backup",type=Path,help="Original BootMii backup for reading the channel decryption key")
     parser.add_argument("--check", action="store_true", help="Check inputs and basic build prerequisites without compiling or packaging")
+    parser.add_argument("--configure-only",action="store_true",help="Generate and configure this product without compiling or packaging it")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--arch")
     parser.add_argument("--no-package", action="store_true")
     parser.add_argument("--cmake-definition", action="append", default=[], metavar="NAME=VALUE",
                         help="Additional CPU build definition supplied by a game consumer")
-    parser.add_argument("--common-key", type=Path, help="External consumer package input; never a compilation input")
     parser.add_argument("--product-file", type=Path, help="Consumer-owned product.json")
     args = parser.parse_args(argv)
     if args.jobs < 1:
@@ -286,18 +262,26 @@ def main(argv: list[str] | None = None) -> int:
         if "=" not in definition or not definition.split("=", 1)[0].replace("_", "").isalnum():
             parser.error("--cmake-definition requires NAME=VALUE")
     product = load_product(args.product_file, args.product)
+    args.version=args.version or product.get('version',project_version())
     arch = architecture(args.arch)
     build = (args.build_dir or ROOT / "build" / args.product / (host_name() + "-" + arch)).resolve()
     args.output_dir = (args.output_dir or ROOT / "dist").resolve()
+    cache=(args.cache_dir or ROOT/'build/.wiillr-cache').resolve()
     print(f"Product: {args.product}\nPackage version: {args.version}\nBuild directory: {build}\nOutput directory: {args.output_dir}", flush=True)
     game = args.product != "wiillr"
+    if args.source:
+        if not game or args.inputs_dir:parser.error('--source needs a title product and cannot be combined with --inputs')
+        from provider_provenance import PROVIDERS
+        for definition in args.cmake_definition:
+            name,value=definition.split('=',1)
+            if name in PROVIDERS.values():os.environ[name]=value
+        from source_inputs import prepare
+        args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs)
     inputs = input_bundle(args.inputs_dir, build, args.inputs_sha256)
-    if args.common_key and not product.get("common_key"):
-        parser.error("--common-key is only valid for the internal game product")
     identity = verify_inputs(inputs, game, product.get("catalog"))
     providers = resolve_providers(ROOT, inputs, game, args.cmake_definition)
-    providers.update(resolve_consumer(product))
-    missing = preflight(inputs, game)
+    providers.update(resolve_consumer(product,build/'source-providers'))
+    missing = preflight(providers, game)
     missing += ["Missing selected source provider " + name + ": " + item["path"] for name, item in providers.items() if not item["available"]]
     if missing:
         raise ValueError("Build setup is incomplete:\n- " + "\n- ".join(missing))
@@ -315,10 +299,15 @@ def main(argv: list[str] | None = None) -> int:
     if marker.exists():
         previous = json.loads(marker.read_text())
         previous.pop("version", None)  # Package labels do not affect compiled objects.
-        if previous != config:
-            raise ValueError("This build directory belongs to a different product/architecture/input configuration")
+        if any(previous.get(key)!=config.get(key) for key in ('product','arch','product_file')):
+            raise ValueError("This build directory belongs to a different product or architecture")
+        # Inputs and source revisions legitimately change during incremental
+        # development. CMake reconfigures their explicit paths below; retain
+        # the build tree and update its truthful provenance instead of asking
+        # for a clean build after each source or preparation fix.
     marker.write_text(json.dumps(config, indent=2) + "\n")
     common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
+              *gpu_compiler,
               "-DPython3_EXECUTABLE=" + sys.executable,
               "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=" + binary.as_posix(),
               "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=" + binary.as_posix(),
@@ -337,8 +326,14 @@ def main(argv: list[str] | None = None) -> int:
         common.append("-DCMAKE_OSX_ARCHITECTURES=" + ("x86_64;arm64" if arch == "universal" else arch))
     if game:
         assert inputs is not None
-        graphics = build / "gpu"
+        graphics = cache / (host_name()+'-'+arch) / 'gpu'
         core = Path(providers["gc-wii-core"]["path"])
+        import maintainer_tools
+        from source_checkout import checkout_exact
+        specification=json.loads((ROOT/'tools/build-inputs.json').read_text())
+        recompcore_revision=specification['providers']['recompcore']['revision']
+        graphics_source=checkout_exact(cache/'source'/recompcore_revision,
+            'https://github.com/chrissotraidis/RecompCore.git',recompcore_revision)
 
         def configure_graphics() -> None:
             windows_sdk = (["-DAURORA_SDL3_PROVIDER=package", "-DCMAKE_DISABLE_FIND_PACKAGE_fmt=TRUE",
@@ -348,12 +343,11 @@ def main(argv: list[str] | None = None) -> int:
                                if os.name != "nt" or not value.startswith("-DCMAKE_PREFIX_PATH=")]
             run(["cmake", "-S", str(ROOT / "cmake/gpu"), "-B", str(graphics), *graphics_common, *gpu_compiler,
                  *windows_sdk, "-DWIILLR_CORE_SOURCE_DIR=" + core.as_posix(),
-                 "-DGXRUNTIME_DIR=" + (inputs / "deps/recompcore/GXRuntime").as_posix(),
+                 "-DGXRUNTIME_DIR=" + (graphics_source / "GXRuntime").as_posix(),
                  "-DWIILLR_RELEASE_BIN_DIR=" + binary.as_posix()], environment=gpu_environment)
 
         if os.name == "nt":
-            # Native SDL headers work with both compilers; a MinGW include root
-            # exposes incompatible CRT headers to the MSVC-ABI GPU compiler.
+            # Resolve one shared SDL3 package for the CPU and GPU.
             configure_graphics()
             sdk_cache = (graphics / "CMakeCache.txt").read_text()
             sdl = next((line.split("=", 1)[1] for line in sdk_cache.splitlines()
@@ -366,12 +360,17 @@ def main(argv: list[str] | None = None) -> int:
                "-DWIILLR_RELEASE_INPUTS=" + (inputs.as_posix() if inputs else ""),
                "-C", str(ROOT / "cmake/ReleaseBuild.cmake")]
     product_definition = ["-DWIILLR_PRODUCT_CMAKE=" + product["cmake"]] if game else []
+    if game and product.get('cover'):
+        product_definition.append('-DWIILLR_COVER_ART='+product['cover'])
     run(["cmake", "-S", str(ROOT), "-B", str(cpu), *initial, *common,
          *("-D" + definition for definition in cmake_definitions(providers)),
-         *("-D" + definition for definition in args.cmake_definition), *product_definition])
+         *("-D" + definition for definition in args.cmake_definition), *product_definition],environment=gpu_environment)
     verify_cache(cpu / "CMakeCache.txt", providers)
+    if args.configure_only:
+        print('Product generation and configuration complete; no title compilation or package created.',flush=True)
+        return 0
     targets = ["wiillr-native"] if game else list(TOOLS)
-    run(["cmake", "--build", str(cpu), "--config", "Release", "--parallel", str(args.jobs), "--target", *targets])
+    run(["cmake", "--build", str(cpu), "--config", "Release", "--parallel", str(args.jobs), "--target", *targets],environment=gpu_environment)
     extension = ".exe" if os.name == "nt" else ""
     products = {"product": args.product, "version": args.version, "arch": arch,
                 "assets": str(binary / "assets"), "dependency_dirs": [str(binary)],
@@ -415,6 +414,10 @@ def main(argv: list[str] | None = None) -> int:
     # Include compiler-selected multiarch and runtime locations on Debian,
     # Arch and other native toolchains, after explicit dependency prefixes.
     products["dependency_dirs"].extend(compiler_runtime_directories(cpu))
+    if os.name=='nt':
+        import maintainer_tools
+        from native_toolchain import runtime_directories
+        products['dependency_dirs'].extend(str(path) for path in runtime_directories(gpu_environment))
     if game:
         products["dependency_dirs"].extend(compiler_runtime_directories(graphics))
     if os.name == "nt":
@@ -445,6 +448,12 @@ def main(argv: list[str] | None = None) -> int:
                  licenses / "PolyForm-Noncommercial-1.0.0.txt")
     if game:
         consumer = Path(product["product_file"]).parent
+        readme=build/(product['archive_prefix']+'-README.md')
+        readme.write_text(Path(product['readme']).read_text(encoding='utf-8')
+            .replace('](docs/','](').replace('src="docs/','src="')
+            .replace('](LICENSE)','](LICENSES/'+product['archive_prefix']+'-LICENSE)')
+            .replace('](LICENSING.md)','](LICENSES/'+product['archive_prefix']+'-LICENSING.md)'),encoding='utf-8')
+        products['readme']=str(readme)
         for name in ("LICENSE", "LICENSING.md"):
             shutil.copy2(consumer / name, licenses / (product["archive_prefix"] + "-" + name))
     # Record source roots; packaging uses the explicit notices and archives.
@@ -457,11 +466,10 @@ def main(argv: list[str] | None = None) -> int:
                    "--arch", arch]
         if game:
             command += ["--product-file", product["product_file"]]
+            command += ['--repo',str(Path(product['product_file']).parent)]
             command += ["--native-exe", products["native_exe"], "--gx-library", products["gx_library"]]
         if inputs:
             command += ["--inputs-dir", str(inputs)]
-        if args.common_key:
-            command += ["--common-key", str(args.common_key.resolve(strict=True))]
         run(command)
     return 0
 

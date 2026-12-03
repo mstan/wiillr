@@ -88,6 +88,7 @@ def main():
                    help='Verified original execution; repeat to retain earlier loader variants')
     p.add_argument('--dol',type=Path,action='append',default=[],help='Original DOL: union every initialized text page with captured variants')
     p.add_argument('--dol-code-range',nargs=2,type=lambda value:int(value,0),action='append',default=[],metavar=('START','END'),help='Explicit page-aligned executable range inside each original initialized DOL')
+    p.add_argument('--program-code-range',nargs=3,action='append',default=[],metavar=('DOL','START','END'),help='A declared initialized code range belonging to one original program')
     p.add_argument('--catalog',type=Path,action='append',default=[],help='Previously verified preparation root; repeat to combine title catalogs')
     p.add_argument('--compiler',type=Path,required=True)
     p.add_argument('--work-root',type=Path,required=True)
@@ -138,7 +139,8 @@ def main():
                 raise ValueError('Miss instruction/page identity differs')
         if strict_stop and not misses:raise ValueError('Strict-stop capture contains no original code miss')
     for source in args.dol:
-        original,record=dol_text_pages(source.resolve(strict=True),args.dol_code_range);dols.append(record)
+        ranges=[(int(start,0),int(end,0)) for path,start,end in args.program_code_range if Path(path).resolve()==source.resolve()]
+        original,record=dol_text_pages(source.resolve(strict=True),[*args.dol_code_range,*ranges]);dols.append(record)
         for name,value in original.items():
             if name in pages and pages[name][0]!=value[0]:raise ValueError('Conflicting original DOL page identity')
             pages[name]=value
@@ -156,7 +158,8 @@ def main():
     journal_path.write_text('\n'+''.join(journals))
     mib=1024*1024
     journal_mib=(journal_path.stat().st_size+mib-1)//mib
-    generator=ROOT/'external/gc-wii-core/tools/gen_overlay_module.py'
+    import maintainer_tools
+    generator=maintainer_tools.ROOT/'gen_overlay_module.py'
     env=dict(os.environ,TEMP=str(work/'temp'),TMP=str(work/'temp'),PYTHONDONTWRITEBYTECODE='1')
     command=[sys.executable,'-B',str(generator),'--journal',str(journal_path),'--tail-mb',str(journal_mib),
              '--pages',str(work/'pages'),'--dolrecomp',str(compiler),'--output',str(work/'generated'),
@@ -169,7 +172,7 @@ def main():
         compiler=dict(path=str(compiler),sha256=sha(compiler)),
         generator_sha256=sha(generator),pages={name:v[1] for name,v in pages.items()},
         generated={str(path.relative_to(work)):sha(path) for path in sorted((work/'generated').glob('**/*')) if path.is_file()},
-        cpu='broadway',pc_namespaces='preserved',execution='unrun static candidate',accepted=False)
+        cpu='broadway',pc_namespaces='preserved',native_instruction_counters=1,execution='unrun static candidate',accepted=False)
     (work/'prepared.json').write_text(json.dumps(identity,indent=2)+'\n')
     print(json.dumps(dict(work_root=str(work),variants=len(chunks),accepted=False)))
 if __name__=='__main__':main()

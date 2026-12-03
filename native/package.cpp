@@ -414,6 +414,14 @@ extern "C" bool wii_package_import_system(WiiPackage* p,const char* source,const
 extern "C" const char* wii_package_log(WiiPackage* p){return p->log.c_str();}
 extern "C" bool wii_package_standalone(WiiPackage* p){return p && p->standalone;}
 extern "C" bool wii_package_menu(WiiPackage* p){return p && p->menu;}
+extern "C" bool wii_package_system_kind(const char* base) {
+    if(base && *base)try {
+        const auto config=read_config(fs::u8path(base)/"game.ini");
+        return config.contains("Nand") && config.contains("Boot") &&
+            config.at("Boot").starts_with("title/00000001/00000002/");
+    }catch(const std::exception&){}
+    return false;
+}
 extern "C" const char* wii_package_name(const char* base) {
     static thread_local std::string name;
     name="Wii";

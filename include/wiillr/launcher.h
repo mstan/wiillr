@@ -16,9 +16,6 @@ bool wii_launcher_verify(const void* image,size_t size);
 int wii_launcher_menu_start(const char* image,const char* nand,unsigned uid,unsigned gid,
     bool force,bool check_only,char* selected,size_t capacity,unsigned ios_profile);
 bool wii_launcher_menu_verify(const void* image,size_t size);
-/* Attach shared controls/settings to an explicitly windowed Menu boot.
- * The caller has already loaded the original boot image and copied NAND. */
-bool wii_launcher_menu_session(const char* image);
 bool wii_launcher_window(WiiGx*);
 /* Operates on this session's SDL window without activating it. */
 bool wii_launcher_window_extent(WiiGx*,unsigned*,unsigned*,bool resize);

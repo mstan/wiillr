@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/nand_setup.h"
+#include "wiillr/system_backup.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -9,6 +10,11 @@
 #include <windows.h>
 #endif
 static int run(int argc,char** argv){
+    if(argc==4 && !std::strcmp(argv[1],"import-system-key")) {
+        char error[1024]{};
+        if(wii_system_backup_import(argv[2],argv[3],error,sizeof error))return 0;
+        std::fprintf(stderr,"%s\n",error);return 2;
+    }
     if(argc<3 || argc>5){std::fprintf(stderr,"Usage: wiillr-nand-setup inspect SOURCE [KEYS] | import SOURCE NEW_DESTINATION [KEYS]\n");return 2;}
     WiiNandSetupInfo info{};char error[1024]{};WiiNandSetupStatus status;
     if(!std::strcmp(argv[1],"inspect") && argc<=4)

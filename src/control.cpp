@@ -2,8 +2,6 @@
 #include <diagnostics_server.h>
 extern "C" {
 #include "wiillr/control.h"
-#include "wiillr/mm9_mods.h"
-#include "wiillr/menu_grid.h"
 #if WIILLR_LAUNCHER_WINDOW
 #include "wiillr/launcher.h"
 #endif
@@ -26,6 +24,12 @@ extern "C" {
 #include <stdexcept>
 #include <cerrno>
 
+#ifdef WIILLR_CONTROL_HEADERS
+extern "C" {
+#include WIILLR_CONTROL_HEADERS
+}
+#endif
+
 struct WiiControl {
   CPUState* cpu;WiiMachine* machine;WiiGx* gx;WiiBluetoothInput* input;bool* input_pending;
   WiiBluetoothInput remote_inputs[3]{};
@@ -47,6 +51,11 @@ struct WiiControl {
     if(text.empty() || text[0]=='-')throw std::runtime_error("invalid number");
     size_t end;const auto result=std::stoull(text,&end,base);if(end!=text.size())throw std::runtime_error("invalid number");return result;
   }
+#ifdef WIILLR_CONTROL_POLICY
+#include WIILLR_CONTROL_POLICY
+#else
+  bool product_command(const std::vector<std::string>& args,std::string& result){(void)args;(void)result;return false;}
+#endif
   u8* memory(u64 address,u64 size) {
     if(address>UINT32_MAX || size>65536 || size>UINT32_MAX-address)throw std::runtime_error("invalid RAM range");
     const u32 physical=u32(address)&0x1fffffffu;
@@ -200,14 +209,8 @@ struct WiiControl {
       return "{\"ok\":true,\"width\":"+std::to_string(w)+",\"height\":"+std::to_string(h)+"}";
     }
 #endif
-    if(args[0]=="menu-grid" && (args.size()==1 || args.size()==2 || args.size()==4)) {
-      if(args.size()>1) {
-        if(gx->title!=0x100000002ull || (args[1]!="on" && args[1]!="off"))throw std::runtime_error("Menu only");
-        if(args.size()==4)wii_menu_grid_extent(unsigned(number(args[2],10)),unsigned(number(args[3],10)),true);
-        wii_menu_grid_configure(args[1]=="on");
-      }
-      char out[1024];wii_menu_grid_status(out,sizeof out);return out;
-    }
+    std::string product_result;
+    if(product_command(args,product_result))return product_result;
     if(args[0]=="status" && args.size()==1) {
       const auto dsp=machine->dsp.engine?gcn_dsp_engine_stats(machine->dsp.engine):GcnDspEngineStats{};
       return "{\"ok\":true,\"title\":"+std::to_string(gx->title)+",\"cycles\":"+std::to_string(cpu->cycles)+",\"pc\":"+std::to_string(cpu->pc)+
@@ -218,15 +221,6 @@ struct WiiControl {
         ",\"dsp_interpreter\":"+std::to_string(dsp.interpreter_instructions)+",\"dsp_misses\":"+std::to_string(dsp.misses)+"}";
     }
     if(args[0]=="pause" && args.size()==1){paused=true;stop_at=0;return "{\"ok\":true}";}
-    if(args[0]=="game-actions" && args.size()==2) {
-      const auto held=number(args[1],10);
-      if(!paused || held>3)throw std::runtime_error("paused game actions required");
-      wii_mm9_mods_test_actions(unsigned(held));return "{\"ok\":true}";
-    }
-    if(args[0]=="gameplay-mods" && args.size()==1) {
-      char result[4096];if(wii_mm9_mods_status(result,sizeof result)<=0)throw std::runtime_error("mod status unavailable");
-      return result;
-    }
     if(args[0]=="review" && args.size()==3) {
       const auto volume=number(args[2],10);
       if(!paused || (args[1]!="show" && args[1]!="hide") || volume>100 ||
@@ -370,6 +364,10 @@ struct WiiControl {
 };
 extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx* gx,WiiBluetoothInput* input,bool* pending,
                                         const GcnOverlayModule* native_module) {
+#if !WIILLR_DEVELOPMENT
+  (void)cpu;(void)machine;(void)gx;(void)input;(void)pending;(void)native_module;
+  return nullptr;
+#else
   const char* text=std::getenv("WIILLR_CONTROL_PORT");if(!text)return nullptr;
   auto control=std::make_unique<WiiControl>();
   try {
@@ -384,6 +382,7 @@ extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx
     for(auto& source:control->remote_inputs){source=*input;source.buttons=0;source.present=false;}
     std::fprintf(stderr,"wiillr loopback control port=%u\n",unsigned(port));return control.release();
   }catch(const std::exception& e){std::fprintf(stderr,"wiillr control: %s\n",e.what());return nullptr;}
+#endif
 }
 static void paused_host_events(WiiControl* control) {
   const auto* api=control->gx->api;if(!api)return;
