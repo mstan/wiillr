@@ -392,8 +392,8 @@ def main(argv: list[str] | None = None) -> int:
         if not (binary / library).is_file():
             raise ValueError("Native graphics target did not produce " + library)
         products.update(native_exe=str(binary / ("wiillr-native" + extension)), gx_library=str(binary / library))
-        cache = (graphics / "CMakeCache.txt").read_text()
-        for line in cache.splitlines():
+        graphics_cache = (graphics / "CMakeCache.txt").read_text()
+        for line in graphics_cache.splitlines():
             if line.startswith("Dawn_DIR:"):
                 dawn = Path(line.split("=", 1)[1])
                 if len(dawn.parents) >= 3:
@@ -461,15 +461,15 @@ def main(argv: list[str] | None = None) -> int:
     products["inputs_dir"] = str(inputs) if inputs else None
     products['build_roots']=[str(build),str(cache)]
     cache_path=cpu/'CMakeCache.txt'
-    cache={line.split(':',1)[0]:line.split('=',1)[1]
+    settings={line.split(':',1)[0]:line.split('=',1)[1]
            for line in cache_path.read_text().splitlines()
            if ':' in line and '=' in line and not line.startswith(('#','//'))}
     def enabled(name):
-        value=cache.get(name,'').upper()
+        value=settings.get(name,'').upper()
         if value not in {'ON','OFF','TRUE','FALSE','YES','NO','1','0','Y','N'}:
             raise ValueError('Missing or unknown compiled build setting: '+name)
         return value in {'ON','TRUE','YES','1','Y'}
-    products['release_configuration']={'build_type':cache['CMAKE_BUILD_TYPE'],
+    products['release_configuration']={'build_type':settings['CMAKE_BUILD_TYPE'],
         'development':enabled('WIILLR_DEVELOPMENT'),
         'diagnostic_rings':enabled('GCN_DIAGNOSTIC_RINGS'),
         'cost_ring':enabled('GCN_COST_RING'),'cpu_cache_sha256':digest(cache_path)}
