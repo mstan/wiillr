@@ -18,7 +18,8 @@ generates PowerPC code in the build directory. Source dependencies are fetched
 at immutable public revisions. No private engine checkout or frozen catalog
 download is required.
 
-Use Python 3.10+, Git, CMake 3.25+, Ninja and a C++23 compiler. Windows uses
+Use Python 3.10+ with the `cryptography` package used by the WAD importer,
+Git, CMake 3.25+, Ninja and a C++23 compiler. Windows uses
 MinGW-w64 for the application and graphics service; `MINGW_PREFIX`, `CC` and
 `CXX` can select an installation. SDL3 and the pinned graphics/DSP dependencies
 must be available to CMake. Preserve existing build trees for incremental work.

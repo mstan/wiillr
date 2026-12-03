@@ -398,6 +398,10 @@ def main(argv: list[str] | None = None) -> int:
     # Include compiler-selected multiarch and runtime locations on Debian,
     # Arch and other native toolchains, after explicit dependency prefixes.
     products["dependency_dirs"].extend(compiler_runtime_directories(cpu))
+    if os.name=='nt':
+        import maintainer_tools
+        from native_toolchain import runtime_directories
+        products['dependency_dirs'].extend(str(path) for path in runtime_directories(gpu_environment))
     if game:
         products["dependency_dirs"].extend(compiler_runtime_directories(graphics))
     if os.name == "nt":
