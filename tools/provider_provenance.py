@@ -75,6 +75,10 @@ def resolve_consumer(product: dict, cache: Path | None = None) -> dict:
     root = Path(product["product_file"]).parent
     result = {}
     for provider in product.get("source_providers", []):
+        if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]*',provider.get('name','')):
+            raise ValueError('Invalid title provider name')
+        if provider.get('cmake_variable') and not re.fullmatch('[A-Z][A-Z0-9_]*',provider['cmake_variable']):
+            raise ValueError('Invalid title provider CMake variable')
         relative = Path(provider["path"])
         path = (root / relative).resolve()
         if relative.is_absolute() or ".." in relative.parts or not path.is_relative_to(root):

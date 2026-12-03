@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Produce the native catalog from original channel/system files and public source."""
 from __future__ import annotations
-import hashlib,json,os,subprocess,sys
+import hashlib,json,os,re,subprocess,sys
 from pathlib import Path
 from build import ROOT,digest,find_tool,run
 from product import load
@@ -11,7 +11,7 @@ DONORS={
     'bluewake':'https://github.com/chrissotraidis/bluewake.git',
 }
 
-def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str):
+def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str,expected_boot:str):
     from install_wad import decrypt,signature_base
     from wii_inputs import wad_metadata
     info=wad_metadata(source)
@@ -35,6 +35,7 @@ def original_wad_boot(source:Path,key_file:Path,output:Path,expected_title:str):
         offset+=(amount+63)&~63
     del title_key
     if boot is None:raise ValueError('Original channel has no boot content')
+    if hashlib.sha1(boot).hexdigest()!=expected_boot:raise ValueError('Select the supported original retail channel; patches are runtime mods')
     output.write_bytes(boot)
     return {'kind':'wad','sha256':digest(source),'title_id':info['title_id'],'boot_sha256':digest(output)}
 
@@ -45,10 +46,12 @@ def checkout(destination:Path,url:str,revision:str):
 
 def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->Path:
     source=source.resolve(strict=True);directory=directory.resolve();directory.mkdir(parents=True,exist_ok=True)
+    expected_boot=product.get('original',{}).get('boot_sha1','')
+    if not re.fullmatch('[0-9a-f]{40}',expected_boot):raise ValueError('The title must declare its original boot identity')
     destination=directory/'source-inputs';destination.mkdir(exist_ok=True)
     stamp=destination/'inputs.json'
     source_identity={'path':str(source),'sha256':digest(source) if source.is_file() else None,
-                     'boot':product['package']['Boot'],'generator_sha256':digest(Path(__file__))}
+                     'boot':product['package']['Boot'],'original_boot_sha1':expected_boot,'generator_sha256':digest(Path(__file__))}
     if stamp.exists():
         previous=json.loads(stamp.read_text())
         if previous.get('recipe',{}).get('input')!=source_identity:raise ValueError('Source-input cache belongs to another original input')
@@ -83,7 +86,7 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
         if key.exists():raise ValueError('A previous key import needs review before resuming')
         try:
             run([str(setup),'import-system-key',str(backup.resolve(strict=True)),str(key)])
-            original=original_wad_boot(source,key,boot,title)
+            original=original_wad_boot(source,key,boot,title,expected_boot)
         finally:
             if key.exists():key.unlink()
     else:
@@ -93,7 +96,9 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
             nand=directory/'source-nand'
             run([str(setup),'import',str(source),str(nand)])
         content,_,metadata=boot_content(nand,title)
-        boot.write_bytes(content.read_bytes())
+        original_bytes=content.read_bytes()
+        if hashlib.sha1(original_bytes).hexdigest()!=expected_boot:raise ValueError('Select the supported original system backup; patches are runtime mods')
+        boot.write_bytes(original_bytes)
         original={'kind':'nand','title_id':metadata['title_id'],'boot_sha256':digest(boot)}
     catalog=destination/'catalog'
     if catalog.exists():raise ValueError('Incomplete catalog retained; use prepare_ppc directly to diagnose it')
