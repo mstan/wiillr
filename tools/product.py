@@ -21,7 +21,7 @@ def load(path: Path | None, product: str) -> dict:
     if (not value.get("name") or not value["name"].rstrip(" .") or
             value["name"] in (".", "..") or any(c in value["name"] for c in '/\\\r\n\0<>:"|?*')):
         raise ValueError("Invalid consumer name")
-    for key in ("cmake", "readme"):
+    for key in ("cmake", "readme", *(("cover",) if value.get("cover") else ())):
         relative = Path(value[key])
         resolved = (path.parent / relative).resolve(strict=True)
         if relative.is_absolute() or ".." in relative.parts or not resolved.is_relative_to(path.parent):

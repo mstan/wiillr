@@ -6,8 +6,7 @@
 #include "wiillr/diagnostics.h"
 #include "wiillr/package.h"
 #include "wiillr/nand_setup.h"
-#include "wiillr/mm9_mods.h"
-#include "wiillr/menu_grid.h"
+#include "wiillr/system_backup.h"
 #include "wiillr/fs.h"
 #include "wiillr/wad.h"
 #include "recomp_launcher.h"
@@ -16,9 +15,6 @@
 #include "sha256.h"
 #include "host/host_audio.h"
 #include <recomp_persistence/atomic_file.h>
-#if WIILLR_MM9_RENDERER
-#include "wiillr/mm9_renderer_hook.h"
-#endif
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,11 +195,11 @@ bool wii_launcher_window(WiiGx* gx) {
     if(!active)return true;
     static SDL_WindowID applied_window;
     static int applied_scale,applied_fullscreen,applied_view;
-    const bool mm9=product_renderer_active(gx);
-    const bool menu=product_pointing(gx);
-    /* The shared raster target also renders Wii Menu. Retain the selected
-     * resolution across HOME/Start while its original layout stays unchanged. */
-    const unsigned raster_scale=(mm9 || menu) && view_supported() && settings.internal_resolution>1?
+    const bool renderer=product_renderer_active(gx);
+    const bool pointing=product_pointing(gx);
+    /* Keep the selected resolution while the title's original layout remains
+     * active across the in-session settings window. */
+    const unsigned raster_scale=(renderer || pointing) && view_supported() && settings.internal_resolution>1?
         (unsigned)settings.internal_resolution/480:1;
     if(gx->resolution) {
         if(!gx->resolution->set_scale(raster_scale))return false;
@@ -216,7 +212,7 @@ bool wii_launcher_window(WiiGx* gx) {
         if(!strcmp(SDL_GetWindowTitle(windows[i]),game_caption(gx))){window=windows[i];break;}
     SDL_free(windows);
     if(!window)return false;
-    if(menu) {
+    if(pointing) {
         int w=0,h=0;
         if(SDL_GetWindowSize(window,&w,&h))product_extent(gx,w,h,settings.aspect_index==3);
     }
@@ -226,14 +222,14 @@ bool wii_launcher_window(WiiGx* gx) {
      * new window or an explicit settings edit may replace its geometry. */
     const bool resize=applied_window!=window_id || applied_scale!=settings.window_scale ||
         applied_fullscreen!=settings.fullscreen || applied_view!=settings.aspect_index;
-    if(mm9 && view_supported() && !product_set_view(gx,settings.aspect_index))return false;
+    if(renderer && view_supported() && !product_set_view(gx,settings.aspect_index))return false;
     gx->host_input_user=gx;gx->host_input=session_input;
-    gx->host_settings=mm9 || menu?session_settings:NULL;
-    gx->host_review=mm9 || menu?session_review:NULL;
+    gx->host_settings=renderer || pointing?session_settings:NULL;
+    gx->host_review=renderer || pointing?session_review:NULL;
     gx->host_input_stop=session_stop;
     if(!wii_gx_set_player_input(gx,session_player_input,gx))return false;
     if(!wii_launcher_peripherals_bind(&gx->machine->ios))return false;
-    if(menu && cursor_owner!=gx) {
+    if(pointing && cursor_owner!=gx) {
         if(cursor_owner)SDL_RemoveEventWatch(session_cursor_event,cursor_owner);
         cursor_owner=NULL;
         if(!SDL_AddEventWatch(session_cursor_event,gx))return false;

@@ -80,7 +80,11 @@ int main(int argc,char** argv){
     // Synthetic base content cannot equal the production boot allowlist. It
     // must be rejected even when all ticket/TMD/content hashes are consistent.
     WiiWadBaseInstallResult base_result{};
-    auto install_base=[&](uint64_t expected=base_title){return wii_wad_install_base(utf8(wad).c_str(),utf8(common).c_str(),utf8(profile).c_str(),expected,&base_result,error,sizeof error);};
+    auto install_base=[&](uint64_t expected=base_title){
+      const WiiWadBaseIdentity identity{expected,0x100000025ull,
+        {0x58,0x85,0x8c,0x85,0x66,0xa5,0x5e,0xde,0xec,0xc6,0xef,0x91,0x82,0xd7,0x6b,0x61,0xc3,0x89,0x71,0x42}};
+      return wii_wad_install_base(utf8(wad).c_str(),utf8(common).c_str(),utf8(profile).c_str(),&identity,&base_result,error,sizeof error);
+    };
     const auto base=make_wad(base_title,0x100000025ull,0);write(wad,base.wad);
     check(!install_base() && std::string(error).find("Unsupported Mega Man 9 base boot")!=std::string::npos,"internally valid noncanonical base boot rejected");
     check(snapshot(profile)==pristine && !base_result.installed.title && !base_result.ios_title && !*base_result.boot_path,"base attestation fails before any profile publication");

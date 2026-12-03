@@ -5,19 +5,11 @@
 #include "cpu/overlay_binding.h"
 #include "cpu/native_code.h"
 #include "cpu/native_candidate.h"
-#include "wiillr/mm9_dlc.h"
-#include "wiillr/mm9_mods.h"
 #include <stdio.h>
 #include <string.h>
 #if WIILLR_NATIVE_CHAIN
 #include "cpu/native_chain.h"
 #include "debug/cost_ring.h"
-#endif
-#if WIILLR_MENU_PICTURES
-#include "wiillr/menu_picture_hook.h"
-#endif
-#if WIILLR_MM9_RENDERER
-#include "wiillr/mm9_renderer_hook.h"
 #endif
 #ifndef WIILLR_NATIVE_EXTERNAL_TABLES
 #include "overlay_module_tables.inc"
@@ -30,7 +22,7 @@ static GcnOverlayModule module={s_overlay_pages,s_overlay_variants,resident,
  * identities. The existing invalidation observer retires all three aliases. */
 static GcnOverlayFn bound[GCN_OVERLAY_INDEX_SLOTS];
 static u8 bound_known[GCN_OVERLAY_INDEX_SLOTS];
-enum {HOOK_MODS=1,HOOK_DLC=2,HOOK_RENDERER=4,HOOK_MENU=8,HOOK_OWNER=16};
+enum {HOOK_OWNER=16}; /* Low four bits belong to the product policy. */
 static u8 hook_pages[GC_MAIN_RAM_SIZE/4096u];
 static bool bindings_ready;
 #if WIILLR_NATIVE_CHAIN

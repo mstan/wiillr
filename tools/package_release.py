@@ -44,7 +44,7 @@ def members(root: Path) -> dict[str, dict]:
             require("\\" not in name and not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts,
                     f"Non-portable archive path: {name}")
             require(not any(part.lower() in {"nand", "firmware", "private", "saves", "users", ".git"} for part in p.relative_to(root).parts), f"Forbidden payload: {name}")
-            require(p.name.lower() not in {"nand.bin", "keys.bin", "otp.bin", "seeprom.bin", "dsp_rom.bin", "dsp_coef.bin", "config.ini", "rom.cfg", "boot.cfg", "peripherals.cfg", "game.log"}, f"Forbidden payload: {name}")
+            require(p.name.lower() not in {"nand.bin", "keys.bin", "otp.bin", "seeprom.bin", "wii-common-key.bin", "dsp_rom.bin", "dsp_coef.bin", "config.ini", "rom.cfg", "boot.cfg", "peripherals.cfg", "game.log"}, f"Forbidden payload: {name}")
             result[name] = {"bytes": p.stat().st_size, "sha256": sha(p)}
     return result
 
@@ -102,7 +102,6 @@ def main(argv=None):
     parser.add_argument("--arch", choices=("x86_64", "arm64", "universal"), required=True)
     parser.add_argument("--native-exe", type=Path)
     parser.add_argument("--gx-library", type=Path)
-    parser.add_argument("--common-key", type=Path, help="Explicit private MM9 runtime input; never discovered or included by default")
     parser.add_argument("--product-file", type=Path, help="Consumer-owned product.json")
     args = parser.parse_args(argv)
     product = load_product(args.product_file, args.product)
@@ -122,9 +121,6 @@ def main(argv=None):
     if inputs:
         dirs += [inputs / "bin", inputs / "lib"]
     game = args.product != "wiillr"
-    require(not args.common_key or product.get("common_key", False), "--common-key is only valid for Mega Man 9")
-    if args.common_key:
-        require(regular(args.common_key).stat().st_size == 16, "The explicit Wii common-key input must be exactly 16 bytes")
     if game:
         require(inputs is not None, "Game packaging requires --inputs-dir")
         require(args.native_exe and args.gx_library, "Game packaging needs --native-exe and --gx-library")
@@ -158,8 +154,6 @@ def main(argv=None):
             require(all("\n" not in str(v) and "\r" not in str(v) for v in payload.values()), "Invalid consumer package value")
             config = f"[Game]\nName={title}\n" + "".join(f"{k}={v}\n" for k,v in payload.items()) + f"Graphics={gx.name}\nDspRom=hle\nDspCoef=hle\n"
             (resources / "game.ini").write_text(config, encoding="utf-8")
-            if args.common_key:
-                copy_file(args.common_key, resources / "system/wii-common-key.bin")
             seeds = [exe, gx]
             companions = [path(p) for p in products.get("runtime_libraries", [])]
             if args.platform == "windows":
@@ -217,7 +211,7 @@ def main(argv=None):
                 run([tool("codesign"), "--force", "--deep", "--sign", "-", str(app)])
                 run([tool("codesign"), "--verify", "--deep", "--strict", str(app)])
         report = archive(stage, artifact, args.platform)
-        report.update(product=args.product, version=args.version, platform=args.platform, arch=args.arch, dependency_closure=closure, common_key_supplied=bool(args.common_key))
+        report.update(product=args.product, version=args.version, platform=args.platform, arch=args.arch, dependency_closure=closure)
         artifact.with_name(artifact.name + ".manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: report[key] for key in ("archive", "sha256", "bytes", "dependency_closure")}))
     return 0

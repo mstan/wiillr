@@ -5,24 +5,37 @@
 #include "wiillr/fs.h"
 #include "wiillr/gx_output.h"
 #include "wiillr/keyboard.h"
-#include "wiillr/mm9_dlc.h"
-#include "wiillr/mm9_mods.h"
 #include "memory/memory.h"
 #include "cpu/native_code.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if WIILLR_MENU_PICTURES
-#include "wiillr/menu_picture_hook.h"
-#include "wiillr/menu_frame_hook.h"
-#endif
-#if WIILLR_MM9_RENDERER
-#include "wiillr/mm9_renderer_hook.h"
-#endif
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#endif
+/* Optional product hooks own game-specific render and input integration. */
+#include "gcnllr/native_output.h"
+static void* wii_gx_extension(WiiGx* g,const char* name){
+    if(!g->library)return NULL;
+#ifdef _WIN32
+    return (void*)GetProcAddress((HMODULE)g->library,name);
+#else
+    return dlsym(g->library,name);
+#endif
+}
+#ifdef WIILLR_GX_POLICY
+#include WIILLR_GX_POLICY
+#else
+static void product_gx_bind(WiiGx* g){(void)g;}
+static const char* product_gx_caption(const WiiGx* g){(void)g;return "Wii";}
+static bool product_gx_sideways(const WiiGx* g){(void)g;return false;}
+static bool product_gx_widescreen(const WiiGx* g){(void)g;return false;}
+static bool product_gx_typing(const WiiGx* g){(void)g;return false;}
+static bool product_gx_start(WiiGx* g){(void)g;return true;}
+static bool product_gx_output(WiiGx* g,const GcWiiNativeOutputApi* p){(void)g;(void)p;return true;}
+static void product_gx_stop(void){}
 #endif
 /* One native graphics owner exists per process. Keep optional indexed input
  * and its per-Remote state private; the public WiiGx ABI remains unchanged. */
@@ -36,12 +49,7 @@ static struct {
 } players;
 static bool release_players(WiiGx*,bool);
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx* gx,uint16_t x,uint16_t y) {
-    bool widescreen=false;
-#if WIILLR_MENU_PICTURES
-    widescreen=wii_menu_frame_widescreen(gx);
-#else
-    (void)gx;
-#endif
+    const bool widescreen=product_gx_widescreen(gx);
     return wii_pointer_camera_view(x,y,widescreen);
 }
 bool wii_gx_set_player_input(WiiGx* g,WiiGxPlayerInput poll,void* user) {
@@ -74,10 +82,7 @@ static bool release_players(WiiGx* g,bool disconnect) {
     players.active=false;return true;
 }
 static bool poll_players(WiiGx* g,GcnllrNativeGxStatus* status,bool native_keyboard) {
-    bool typing=false;
-#if WIILLR_IOS_NATIVE && WIILLR_MENU_PICTURES
-    typing=wii_menu_frame_keyboard_visible(g);
-#endif
+    const bool typing=product_gx_typing(g);
     wii_keyboard_host_begin(typing);
     GcnllrPad pads[4];unsigned flags[4];
     for(unsigned index=0;index<4;++index) {
@@ -98,7 +103,7 @@ static bool poll_players(WiiGx* g,GcnllrNativeGxStatus* status,bool native_keybo
         WiiBluetoothInput next=*prior;next.present=present;next.buttons=0;next.pairing=false;
         if(next.nunchuk.attached)next.nunchuk=wii_nunchuk_neutral();
         if(focused) {
-            wii_remote_host_controls(&next,&pads[index],g->title==0x0001000157523945ull);
+            wii_remote_host_controls(&next,&pads[index],product_gx_sideways(g));
             int x=(int)next.pointer_x-((int)pads[index].substick_x-128)/16;
             int y=(int)next.pointer_y-((int)pads[index].substick_y-128)/16;
             next.pointer_x=(u16)(x<0?0:x>1023?1023:x);next.pointer_y=(u16)(y<0?0:y>767?767:y);
@@ -194,12 +199,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
     if(!get || !(g->api=get(GCNLLR_NATIVE_GX_ABI))) {wii_gx_stop(g);return false;}
 #endif
     const char* title=getenv("WIILLR_WINDOW_TITLE"),*window=getenv("WIILLR_WINDOW");
-    if(!title || !strcmp(title,"Mega Man 9") || !strcmp(title,"Wii Menu")) {
-        if(g->title==0x0001000157523945ull)title="Mega Man 9";
-        else if(g->title==0x0000000100000002ull)title="Wii Menu";
-    }
-    wii_mm9_dlc_bind(g);
-    wii_mm9_mods_bind(g);
+    if(!title || !*title)title=product_gx_caption(g);
+    product_gx_bind(g);
     g->visible=window && !strcmp(window,"1");
 #if WIILLR_GX_SOFTWARE
     /* Reference scanout is available through the machine's TCP interface. */
@@ -237,52 +238,7 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
 #endif
     g->resolution=resolution_get?resolution_get(GC_WII_NATIVE_RESOLUTION_ABI):NULL;
     if(g->video){m->hollywood.idle_dimming=idle_dimming;m->hollywood.video_user=g;}
-#if WIILLR_MENU_PICTURES || WIILLR_MM9_RENDERER
-#ifdef _WIN32
-    GcWiiNativeRenderGetApi native_get=(GcWiiNativeRenderGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_render_get_api");
-#else
-    GcWiiNativeRenderGetApi native_get=(GcWiiNativeRenderGetApi)dlsym(g->library,"gc_wii_native_render_get_api");
-#endif
-    const GcWiiNativeRenderApi* native_api=native_get?native_get(GC_WII_NATIVE_RENDER_ABI):NULL;
-#ifdef _WIN32
-    GcWiiNativeGuiGetApi gui_get=(GcWiiNativeGuiGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_gui_get_api");
-    GcWiiNativeGuiLayersGetApi layers_get=(GcWiiNativeGuiLayersGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_gui_layers_get_api");
-    GcWiiNativeGuiMaskGetApi mask_get=(GcWiiNativeGuiMaskGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_gui_mask_get_api");
-    GcWiiNativeGuiEffectsGetApi effects_get=(GcWiiNativeGuiEffectsGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_gui_effects_get_api");
-#if WIILLR_MENU_PICTURES
-    GcWiiNativeGuiProgramGetApi program_get=(GcWiiNativeGuiProgramGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_gui_program_get_api");
-#endif
-#else
-    GcWiiNativeGuiGetApi gui_get=(GcWiiNativeGuiGetApi)dlsym(g->library,"gc_wii_native_gui_get_api");
-    GcWiiNativeGuiLayersGetApi layers_get=(GcWiiNativeGuiLayersGetApi)dlsym(g->library,"gc_wii_native_gui_layers_get_api");
-    GcWiiNativeGuiMaskGetApi mask_get=(GcWiiNativeGuiMaskGetApi)dlsym(g->library,"gc_wii_native_gui_mask_get_api");
-    GcWiiNativeGuiEffectsGetApi effects_get=(GcWiiNativeGuiEffectsGetApi)dlsym(g->library,"gc_wii_native_gui_effects_get_api");
-#if WIILLR_MENU_PICTURES
-    GcWiiNativeGuiProgramGetApi program_get=(GcWiiNativeGuiProgramGetApi)dlsym(g->library,"gc_wii_native_gui_program_get_api");
-#endif
-#endif
-    const GcWiiNativeGuiApi* gui_api=gui_get?gui_get(GC_WII_NATIVE_GUI_ABI):NULL;
-#if WIILLR_MENU_PICTURES
-    if(!wii_menu_picture_hook_start(g,native_api,gui_api)){wii_gx_stop(g);return false;}
-    if(layers_get)wii_menu_picture_hook_layers(layers_get(GC_WII_NATIVE_GUI_LAYERS_ABI));
-    if(mask_get)wii_menu_picture_hook_mask(mask_get(GC_WII_NATIVE_GUI_MASK_ABI));
-    if(effects_get)wii_menu_picture_hook_effects(effects_get(GC_WII_NATIVE_GUI_EFFECTS_ABI));
-    if(program_get)wii_menu_picture_hook_program(program_get(GC_WII_NATIVE_GUI_PROGRAM_ABI));
-#endif
-#if WIILLR_MM9_RENDERER || WIILLR_MENU_FRAME_ACTIVE
-#ifdef _WIN32
-    GcWiiNativeFrameGetApi frame_get=(GcWiiNativeFrameGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_frame_get_api");
-#else
-    GcWiiNativeFrameGetApi frame_get=(GcWiiNativeFrameGetApi)dlsym(g->library,"gc_wii_native_frame_get_api");
-#endif
-    const GcWiiNativeFrameApi* frame_api=frame_get?frame_get(GC_WII_NATIVE_FRAME_ABI):NULL;
-#if WIILLR_MM9_RENDERER
-    if(!wii_mm9_renderer_hook_start(g,native_api,frame_api)){wii_gx_stop(g);return false;}
-    if(!wii_mm9_renderer_bind_hbm(native_api,gui_api,
-        layers_get?layers_get(GC_WII_NATIVE_GUI_LAYERS_ABI):NULL,
-        mask_get?mask_get(GC_WII_NATIVE_GUI_MASK_ABI):NULL,
-        effects_get?effects_get(GC_WII_NATIVE_GUI_EFFECTS_ABI):NULL)){wii_gx_stop(g);return false;}
-#endif
+    if(!product_gx_start(g)){wii_gx_stop(g);return false;}
 #if WIILLR_NATIVE_OUTPUT
     if(g->output) {
 #ifdef _WIN32
@@ -292,26 +248,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
 #endif
         const GcWiiNativeOutputApi* output=output_get?output_get(GC_WII_NATIVE_OUTPUT_ABI):NULL;
         if(!wii_gx_output_bind_completion(g,output)){wii_gx_stop(g);return false;}
-#if WIILLR_MM9_RENDERER
-        /* Preserve the existing renderer's required extension contract. */
-        if(!output){wii_gx_stop(g);return false;}
-        wii_mm9_renderer_bind_output(output);
-#endif
+        if(!product_gx_output(g,output)){wii_gx_stop(g);return false;}
     }
-#endif
-#if WIILLR_MENU_FRAME_ACTIVE
-    if(!wii_menu_frame_start(g,native_api,frame_api)){wii_gx_stop(g);return false;}
-#ifdef _WIN32
-    GcWiiNativeCaptureGetApi capture_get=(GcWiiNativeCaptureGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_capture_get_api");
-    GcWiiNativeDisplayGetApi display_get=(GcWiiNativeDisplayGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_display_get_api");
-#else
-    GcWiiNativeCaptureGetApi capture_get=(GcWiiNativeCaptureGetApi)dlsym(g->library,"gc_wii_native_capture_get_api");
-    GcWiiNativeDisplayGetApi display_get=(GcWiiNativeDisplayGetApi)dlsym(g->library,"gc_wii_native_display_get_api");
-#endif
-    if(capture_get)wii_menu_frame_capture(capture_get(GC_WII_NATIVE_CAPTURE_ABI));
-    if(display_get)wii_menu_frame_display(display_get(GC_WII_NATIVE_DISPLAY_ABI));
-#endif
-#endif
 #endif
     /* The current unowned synchronous renderer publishes on this machine
      * thread. Deferred providers need memory ownership before idle admission. */
@@ -366,10 +304,7 @@ bool wii_gx_tick(WiiGx* g) {
         g->input_field=g->machine->fields;
         WiiBluetoothInput next=g->input;next.buttons=0;
         GcnllrPad pad=status.pad;
-        bool typing=false;
-#if WIILLR_IOS_NATIVE && WIILLR_MENU_PICTURES
-        typing=wii_menu_frame_keyboard_visible(g);
-#endif
+        const bool typing=product_gx_typing(g);
         wii_keyboard_host_begin(typing);
         if(g->host_input)g->host_input(g->host_input_user,&pad);
         WiiKeyboardReport keyboard;
@@ -378,7 +313,7 @@ bool wii_gx_tick(WiiGx* g) {
         if(wii_ios_native_keyboard_input(&g->machine->ios,&keyboard)<0)return false;
 #endif
         if(g->host_input_capture)status.pointer.valid=false;
-        wii_remote_host_controls(&next,&pad,g->title==0x0001000157523945ull);
+        wii_remote_host_controls(&next,&pad,product_gx_sideways(g));
         int x=(int)next.pointer_x-((int)pad.substick_x-128)/16;
         int y=(int)next.pointer_y-((int)pad.substick_y-128)/16;
         next.pointer_x=(u16)(x<0?0:x>1023?1023:x);next.pointer_y=(u16)(y<0?0:y>767?767:y);
@@ -409,21 +344,13 @@ void wii_gx_stop(WiiGx* g) {
     (void)release_players(g,true);
     if(players.owner==g)memset(&players,0,sizeof players);
     wii_keyboard_host_reset();
-    wii_mm9_dlc_bind(NULL);
-    wii_mm9_mods_bind(NULL);
     if(g->host_input_stop)g->host_input_stop(g->host_input_user);
     g->host_input=NULL;g->host_input_stop=NULL;g->host_settings=NULL;g->host_input_user=NULL;
     if(g->machine && g->machine->hollywood.video_user==g) {
         g->machine->hollywood.idle_dimming=NULL;g->machine->hollywood.video_user=NULL;
     }
     g->video=NULL;g->presentation=NULL;g->resolution=NULL;
-#if WIILLR_MM9_RENDERER
-    wii_mm9_renderer_hook_stop();
-#endif
-#if WIILLR_MENU_PICTURES
-    wii_menu_frame_stop();
-    wii_menu_picture_hook_stop();
-#endif
+    product_gx_stop();
     if(g->machine) {g->machine->gx_fifo=NULL;g->machine->gx_peek=NULL;g->machine->gx_user=NULL;gcn_gp_set_drain_hook(&g->machine->gp,NULL,NULL);}
     if(!wii_gx_output_close(g)) {
         fprintf(stderr,"Could not materialize native output at shutdown\n");

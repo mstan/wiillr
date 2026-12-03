@@ -1,25 +1,22 @@
 [submodule "external/powerpc-recomp-core"]
 	path = external/powerpc-recomp-core
-	url = git@github.com:mstan/powerpc-recomp-core.git
+	url = https://github.com/mstan/powerpc-recomp-core.git
 [submodule "external/gc-wii-core"]
 	path = external/gc-wii-core
-	url = git@github.com:mstan/gc-wii-core.git
+	url = https://github.com/mstan/gc-wii-core.git
 [submodule "external/arm-recomp-core"]
 	path = external/arm-recomp-core
-	url = git@github.com:mstan/arm-recomp-core.git
+	url = https://github.com/mstan/arm-recomp-core.git
 [submodule "external/recomp-ui"]
 	path = external/recomp-ui
 	url = https://github.com/RetroPortingToolKit/recomp-ui.git
 [submodule "external/recomp-diagnostics-core"]
 	path = external/recomp-diagnostics-core
-	url = git@github.com:mstan/recomp-diagnostics-core.git
+	url = https://github.com/mstan/recomp-diagnostics-core.git
 [submodule "external/recomp-persistence-core"]
 	path = external/recomp-persistence-core
-	url = git@github.com:mstan/recomp-persistence-core.git
+	url = https://github.com/mstan/recomp-persistence-core.git
 
 [submodule "external/recomp-input-core"]
 	path = external/recomp-input-core
 	url = https://github.com/mstan/recomp-input-core.git
-[submodule "external/gcnllr-tools"]
-	path = external/gcnllr-tools
-	url = https://github.com/mstan/gcnllr.git

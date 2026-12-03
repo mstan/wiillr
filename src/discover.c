@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Bounded original-code runner. Discovery cannot qualify native CPU acceptance;
- * the separately built static PPC target stops on a miss. Native IOS reports its
- * identity and stops at operations it does not implement. */
+/* Original-image runner; native code is preferred, with counted CPU fallback. */
 #include "wiillr/dol.h"
 #include "wiillr/machine.h"
 #include "wiillr/boot.h"
@@ -11,7 +9,6 @@
 #include "wiillr/gx_session.h"
 #include "wiillr/control.h"
 #include "wiillr/diagnostics.h"
-#include "wiillr/menu_grid.h"
 #include "wiillr/host_session.h"
 #ifdef RECOMP_LAUNCHER
 #include "wiillr/launcher.h"
@@ -43,6 +40,17 @@ static WiiPackage* package;
 #include <io.h>
 #else
 #include <unistd.h>
+#endif
+
+#ifdef WIILLR_SESSION_POLICY
+#include WIILLR_SESSION_POLICY
+#else
+static void product_fs_attach(WiiFs* fs){(void)fs;}
+#ifdef RECOMP_LAUNCHER
+static bool product_before_gx(WiiMachine* m,CPUState* cpu,bool launcher,const char* window,const char* image){
+    (void)m;(void)cpu;(void)launcher;(void)window;(void)image;return true;
+}
+#endif
 #endif
 
 static int dump(const char* path, const void* bytes, size_t size) {
@@ -111,7 +119,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     /* The old title never receives a success reply: ES_Launch bootstraps PPC.
      * Retire all old GPU ownership before replacing RAM, descriptors or DSP. */
     wii_gx_stop(gx);if(cpu->halted){wii_gx_handoff_end(&handoff,false);wii_es_release_launch(&launch);return false;}
-    wii_dsp_stop(&m->dsp);wii_menu_grid_library_attach(NULL);
+    wii_dsp_stop(&m->dsp);product_fs_attach(NULL);
     wii_ios_native_destroy(&m->ios);wii_fs_unmount(m->ios.fs);
     cpu_reset(cpu);cpu->cycles=cycles;cpu->timebase=timebase;cpu->spr[287]=PPC_BROADWAY_PVR;
     u32 entry;
@@ -129,7 +137,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     m->ios.operations=operations;m->ios.kd_utc=utc;m->ios.kd_utc_cycles=utc_cycles;m->ios.kd_utc_set=utc_set;
     m->ios.validate_launch=validate_launch;m->ios.launch_user=cpu;
     m->ios.fs=wii_fs_mount(profile,launch.uid,launch.gid);ok=ok && m->ios.fs;
-    if(ok)wii_menu_grid_library_attach(m->ios.fs);
+    if(ok)product_fs_attach(m->ios.fs);
     if(ok && library) {
         ok=wii_gx_start(gx,m,cpu,library,data,cache);
         /* The setup journal may remain in the environment after review has
@@ -181,7 +189,7 @@ static int run(int argc, char** argv) {
         const char* action=argc==1?"--launcher":argv[1];
         const bool check=!strcmp(action,"--launcher-check") || !strcmp(action,"--menu-launcher-check");
         const char* base=SDL_GetBasePath();const char* name=wii_package_name(base);
-        package_menu_request=!strcmp(name,"Wii Menu");
+        package_menu_request=wii_package_system_kind(base);
         if(!strncmp(action,"--menu-launcher",15) && !package_menu_request)return 2;
         const char* user=getenv("WIILLR_USER_DIR");char* allocated=NULL;
         if(!user || !*user){allocated=SDL_GetPrefPath("RetroPortingToolKit",name);user=allocated;}
@@ -359,22 +367,11 @@ static int run(int argc, char** argv) {
 #endif
     }
 #ifdef RECOMP_LAUNCHER
-    if(package && wii_package_menu(package) && machine.ios.fs) {
-        const uint32_t rtc=gcn_exi_rtc_latch_clock(&machine.exi,cpu.cycles,GCN_RTC_WII_CORE_CLOCK_HZ);
-        const WiiMenuWelcomeResult welcome=wii_fs_menu_welcome(machine.ios.fs,rtc);
-        printf("{\"menu_welcome_result\":%d,\"guest_started\":false}\n",(int)welcome);
-    }
-    u64 session_title=0;
-    if(!launcher && visible_window && !strcmp(visible_window,"1") && machine.ios.fs &&
-       wii_fs_boot_title(machine.ios.fs,&session_title) && session_title==0x0000000100000002ull &&
-       !wii_launcher_menu_session(argv[1])) {
-        fprintf(stderr,"Wii Menu controls/settings setup failed\n");
+    if(!product_before_gx(&machine,&cpu,launcher,visible_window,argv[1])) {
         wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;
     }
 #endif
-    /* Standalone Menu settings are loaded above too. Latch library capacity
-     * after those choices exist, consistently with packaged startup. */
-    wii_menu_grid_library_attach(machine.ios.fs);
+    product_fs_attach(machine.ios.fs);
     WiiGx gx={0};
     if(gx_library) {
 #if WIILLR_GX_NATIVE || WIILLR_GX_SOFTWARE
@@ -431,7 +428,9 @@ static int run(int argc, char** argv) {
     wii_diagnostics_begin("development");
     #endif
     WiiControl* control=wii_control_start(&cpu,&machine,&gx,&input_state,&input_pending,native_module);
+#if WIILLR_DEVELOPMENT
     if(getenv("WIILLR_CONTROL_PORT") && !control){wii_dsp_stop(&machine.dsp);wii_gx_stop(&gx);wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;}
+#endif
 #if GCN_COST_RING_ENABLED
     gcn_cost_init(cpu.cycles);
 #endif
@@ -481,7 +480,7 @@ static int run(int argc, char** argv) {
         cia=cpu.pc;
         if(!wii_native_call(&cpu,cia)) {
             gcn_interpreter_note_native_miss(&cpu);
-#if WIILLR_PPC_DISCOVERY
+#if !WIILLR_PPC_QA_STRICT
             if(!gcn_interpreter_step(&cpu))break;
 #else
             fprintf(stderr,"static PPC miss pc=%08x cycles=%llu lr=%08x ctr=%08x sp=%08x r3=%08x r4=%08x r12=%08x r30=%08x r31=%08x\n",cia,(unsigned long long)cpu.cycles,cpu.lr,cpu.ctr,cpu.gpr[1],cpu.gpr[3],cpu.gpr[4],cpu.gpr[12],cpu.gpr[30],cpu.gpr[31]);
@@ -628,7 +627,7 @@ static int run(int argc, char** argv) {
 #if WIILLR_PPC_DISCOVERY
     const char* execution="static-native-with-discovery";
 #else
-    const char* execution="static-native-PPC";
+    const char* execution="native-AOT-with-counted-fallback";
 #endif
 #else
     const char* execution="discovery-interpreter";
@@ -671,10 +670,8 @@ int main(int argc,char** argv) {
                                 !strcmp(argv[1],"--menu-launcher-check"));
     if(result && package_request(argc,argv) && !check &&
        !(hidden && !strcmp(hidden,"1")) && !(test && !strcmp(test,"1")))
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,package_menu_request?"Wii Menu":"Mega Man 9",
-            *package_error?package_error:package_menu_request?
-                "Wii Menu could not start. See game.log in the Wii Menu preferences folder for details.":
-                "Mega Man 9 could not start. See game.log in the game preferences folder for details.",NULL);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,wii_package_name(SDL_GetBasePath()),
+            *package_error?package_error:"The game could not start. See game.log in its preferences folder for details.",NULL);
 #endif
     return result;
 }

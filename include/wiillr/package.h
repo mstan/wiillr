@@ -17,6 +17,7 @@ typedef bool (*WiiPackageValidate)(const char* image,const char* nand,unsigned u
 WiiPackage* wii_package_open(const char* base,const char* user,WiiPackageValidate,char* error,size_t capacity);
 /* Package identity is independent of the installed game's mutable settings. */
 const char* wii_package_name(const char* base);
+bool wii_package_system_kind(const char* base);
 bool wii_package_menu(WiiPackage*);
 /* A clean Menu package is openable before system import. Pending packages
  * cannot yield guest arguments. Refresh validates without changing settings. */

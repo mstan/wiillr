@@ -33,14 +33,18 @@ typedef struct WiiWadBaseInstallResult {
     /* Relative to copied_nand; ASCII and never an absolute or parent path. */
     char boot_path[64];
 } WiiWadBaseInstallResult;
-/* Same safe import/publication contract, for supported USA MM9 base title
- * 0001000157523945 only. Requires IOS37 and the supported boot SHA-1 in both
- * the TMD and decrypted boot content before any profile mutation. UID is
+typedef struct WiiWadBaseIdentity {
+    uint64_t title,ios_title;
+    uint8_t boot_sha1[20];
+} WiiWadBaseIdentity;
+/* Same safe import/publication contract, for the caller's supported original
+ * identity. Requires the declared IOS and boot SHA-1 in both the TMD and
+ * decrypted boot content before any profile mutation. UID is
  * reused when present, otherwise allocated after existing users (4096 for
  * an empty uid.sys). Ticket/TMD, imported DLC and native saves are preserved.
  * Result is cleared on failure. No signing/authenticity claim is made. */
 bool wii_wad_install_base(const char* wad_path,const char* common_key_path,
-    const char* copied_nand,uint64_t expected_title,WiiWadBaseInstallResult* result,
+    const char* copied_nand,const WiiWadBaseIdentity* identity,WiiWadBaseInstallResult* result,
     char* error,size_t error_capacity);
 #ifdef __cplusplus
 }

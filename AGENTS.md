@@ -7,8 +7,8 @@ retail 4.3U and full boot0/boot1/boot2 are not prerequisites.
 
 Reuse extracted shared cores and preserve GameCube IPL/Wind Waker behavior.
 Keep functioning LLE implementations for exercised native replacements, selected
-at build time. Discovery may interpret with visible miss accounting; accepted
-native routes require zero interpreter execution and unresolved native misses.
+at build time. Player native routes retain linked, counted interpreter fallback
+and continue after compiled-code misses. Stop-on-miss is a named QA build.
 
 Never commit private/, firmware, NAND, keys, game content, generated guest code,
 captures or user saves. Preserve original assets and native progress. Use copied

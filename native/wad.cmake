@@ -15,6 +15,7 @@ function(wiillr_add_wad_importer RECOMPCORE_ROOT)
         "${_wad_mbed}/library/aes.c" "${_wad_mbed}/library/sha1.c"
         "${_wad_mbed}/library/platform_util.c")
     target_compile_features(wii_wad PRIVATE cxx_std_20)
+    target_link_libraries(wii_wad PRIVATE wii_system_backup recomp-persistence-core::core)
     target_include_directories(wii_wad PUBLIC "${_wad_root}/include"
         PRIVATE "${_wad_root}/native" "${_wad_mbed}/include")
     target_compile_definitions(wii_wad PRIVATE MBEDTLS_CONFIG_FILE="wad_crypto_config.h")

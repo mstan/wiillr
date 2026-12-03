@@ -2,6 +2,7 @@
 """Resolve and identify the source roots CMake actually configures."""
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -24,9 +25,9 @@ def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str])
     result = {}
     for name, variable in PROVIDERS.items():
         bundled = inputs / "deps" / name if inputs else None
-        # Only the four historically bundle-selectable providers and DSP donors
-        # use bundle precedence. The other providers remain at their gitlinks.
-        selected_bundle = bundled and name in ("gc-wii-core", "powerpc-recomp-core", "arm-recomp-core", "recomp-ui", "recompcore", "bluewake") and bundled.is_dir()
+        # Engine gitlinks own the shared implementation. Historical catalog
+        # bundles may supply donor sources, never substitute older cores/UI.
+        selected_bundle = bundled and name in ("recompcore", "bluewake") and bundled.is_dir()
         path = Path(overrides.get(variable, str(bundled if selected_bundle else root / "external" / name))).resolve()
         expected = specification["providers"].get(name, {})
         bundled_source = bool(inputs and path.is_relative_to(inputs))
@@ -45,7 +46,6 @@ def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str])
     nested = {
         "gc-dsp-core": Path(result["gc-wii-core"]["path"]) / "dsp_lle",
         "recompcore-xxhash": Path(result["recompcore"]["path"]) / "Externals/xxhash/xxHash",
-        "gcnllr-tools": root / "external/gcnllr-tools",
     }
     for name, path in nested.items():
         path = path.resolve()
@@ -68,7 +68,7 @@ def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str])
 def cmake_definitions(providers: dict) -> list[str]:
     return [item["variable"] + "=" + Path(item["path"]).as_posix() for item in providers.values() if item["variable"]]
 
-def resolve_consumer(product: dict) -> dict:
+def resolve_consumer(product: dict, cache: Path | None = None) -> dict:
     """Only record title providers actually composed by this consumer."""
     if not product.get("product_file"):
         return {}
@@ -79,12 +79,21 @@ def resolve_consumer(product: dict) -> dict:
         path = (root / relative).resolve()
         if relative.is_absolute() or ".." in relative.parts or not path.is_relative_to(root):
             raise ValueError("Title provider escapes its consumer")
+        if provider.get('checkout')=='source':
+            if cache is None:raise ValueError('The engine entry must provide a source cache')
+            revision=provider.get('revision','');repository=provider.get('repository','')
+            if not re.fullmatch('[0-9a-f]{40}',revision) or not repository.startswith('https://github.com/'):
+                raise ValueError('Source provider needs an exact HTTPS revision')
+            path=cache/provider['name']/revision
+            import maintainer_tools
+            from source_checkout import checkout_exact
+            checkout_exact(path,repository,revision)
         if not (path / ".git").exists():
             raise ValueError("Initialize the pinned title provider: " + provider["name"])
         revision = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
         dirty = bool(subprocess.check_output(["git", "-C", str(path), "status", "--porcelain", "--untracked-files=no"], text=True).strip())
         result["title:" + provider["name"]] = {
-            "variable": None, "path": str(path), "revision": revision,
+            "variable": provider.get('cmake_variable'), "path": str(path), "revision": revision,
             "repository": provider["repository"], "selection": "consumer-provider",
             "available": True, "dirty": dirty, "source_archives": [],
             "license_files": [str(p) for p in (path / "LICENSE", path / "LICENSING.md", path / "PROVENANCE.md") if p.is_file()]}
