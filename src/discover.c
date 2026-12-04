@@ -87,17 +87,32 @@ static int load_inputs(InputEvent* events,unsigned capacity) {
     }
     if(ferror(file))valid=false;fclose(file);return valid?(int)count:-1;
 }
-static bool validate_launch(void* user,const WiiTitleLaunch* launch) {
+static bool validate_launch(void* user,WiiTitleLaunch* launch) {
+    WiiMachine* machine=user;
     u32 entry;
-    return launch->ios>>32==1 && (launch->ios==0x100000004ull ||
-        launch->ios==0x100000025ull || launch->ios==0x100000050ull) &&
-        wii_dol_validate(user,launch->image,launch->size,&entry);
+    bool direct=false;
+    const unsigned long long title=(unsigned long long)launch->title;
+    if(!(launch->ios>>32==1 && (launch->ios==0x100000004ull ||
+        launch->ios==0x100000025ull || launch->ios==0x100000050ull))) {
+        if(launch->ios>>32==1)fprintf(stderr,"title launch rejected: unsupported IOS %u for %016llx\n",(u32)launch->ios,title);
+        else fprintf(stderr,"title launch rejected: unsupported IOS title %016llx for %016llx\n",(unsigned long long)launch->ios,title);
+        return false;
+    }
+    if(!wii_program_prepare(machine->ios.fs,launch,&direct)) {
+        fprintf(stderr,"title launch rejected: original program could not be prepared for %016llx\n",title);return false;
+    }
+    if(!wii_dol_validate(machine->cpu,launch->image,launch->size,&entry)) {
+        fprintf(stderr,"title launch rejected: boot program layout is invalid for %016llx\n",title);return false;
+    }
+    launch->native_entry=direct;
+    return true;
 }
 static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* profile,
     const char* library,const char* data,const char* cache,const u8* irom,const u8* coef) {
     WiiTitleLaunch launch=m->ios.launch;memset(&m->ios.launch,0,sizeof m->ios.launch);
-    bool direct_entry=false;
-    if(!wii_program_prepare(m->ios.fs,&launch,&direct_entry)) {wii_es_release_launch(&launch);return false;}
+    /* ES accepted this exact owned image only after preparation/validation.
+     * Do not reopen content after ACK or defer identity failure until teardown. */
+    const bool direct_entry=launch.native_entry;
     const u64 cycles=cpu->cycles,timebase=cpu->timebase,fields=m->fields;
     const u64 reads=m->mmio_reads,writes=m->mmio_writes,operations=m->ios.operations+1;
     const u64 gather_writes=m->gx_cpu_gather_writes,gather_bytes=m->gx_cpu_gather_bytes;
@@ -140,7 +155,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     m->gx_cpu_gather_rejected=gather_rejected;
     m->vi.now_cycles=m->vi.last_cycles=m->vi.ticks_last_line_start=cycles;
     m->ios.operations=operations;m->ios.kd_utc=utc;m->ios.kd_utc_cycles=utc_cycles;m->ios.kd_utc_set=utc_set;
-    m->ios.validate_launch=validate_launch;m->ios.launch_user=cpu;
+    m->ios.validate_launch=validate_launch;m->ios.launch_user=m;
     m->ios.fs=wii_fs_mount(profile,launch.uid,launch.gid);ok=ok && m->ios.fs;
     if(ok)product_fs_attach(m->ios.fs);
     if(ok && library) {
@@ -365,7 +380,7 @@ static int run(int argc, char** argv) {
     WiiMachine machine;
     wii_machine_init(&machine, &cpu);
     machine.ios.fs=nand;
-    if(nand){machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&cpu;}
+    if(nand){machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&machine;}
     machine.ios.disc=disc;
     if(disc && !gcn_di_set_disc(&machine.di,disc_path)) {
         fprintf(stderr,"disc drive mount failed\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;

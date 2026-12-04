@@ -49,6 +49,21 @@ the DOL still initializes its own stack and operating-system state. Titles
 without a separate program keep their original entry stub. Raw original-DOL
 reference builds without consumer program identities retain their boot route.
 
+ES launch validation prepares and validates the owned DOL before accepting the
+request. Invalid installed content returns an ES error to the active title;
+the handoff uses those same verified bytes without reopening content after
+acceptance. The build also rejects a product program/content-index description
+that differs from the original input receipt.
+
+The segment-register initialization has a separate source from the Dolphin
+MSR/BAT/HID constants: the original Nintendo NAND-title processor stub exercised
+here. In the supported original Mega Man 9 (USA) boot image, SHA-1
+58858c8566a55edeecc6ef9182d76b61c3897142, entry 0x00003400,
+0x00003460-0x000034a4 loads 0x80000000 and writes SR0 through SR15 before
+transferring control. Keep this architectural entry state for guest segment
+register observations; it is derived from original code, not a captured state.
+No original program bytes are included in the host.
+
 A WAD-import package starts without command-line arguments and creates fresh
 local game storage. The player selects the supported Mega Man 9 (USA) game WAD,
 clicks Import game WAD, then adds the optional DLC WAD on the main screen.
