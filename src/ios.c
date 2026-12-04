@@ -671,7 +671,9 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             WiiTitleLaunch launch={0};
             if(!wii_es_prepare_launch(ios->fs,title,view,&launch,&ios->result))return 0;
             if(ios->result)return 1;
-            if(!ios->validate_launch(ios->launch_user,&launch)){wii_es_release_launch(&launch);return 0;}
+            if(!ios->validate_launch(ios->launch_user,&launch)) {
+                wii_es_release_launch(&launch);ios->result=-1017;return 1;
+            }
             ios->launch=launch;ios->launch_pending=true;
             cpu->cycle_deadline=cpu->cycles;
             return 3; /* ACK only; the owner bootstraps the new PPC title */

@@ -13,6 +13,7 @@ typedef struct WiiTitleLaunch {
     uint32_t uid,size;
     uint16_t gid;
     uint8_t* image; /* owned immutable boot content; release after handoff */
+    bool native_entry; /* validated host-prepared SDK DOL, not an IOS entry stub */
 } WiiTitleLaunch;
 /* Validate an installed ticket view, UID, TMD and exact boot-content hash
  * before any launch effects. False means an unsupported ticket contract. */

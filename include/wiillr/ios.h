@@ -29,7 +29,9 @@ typedef struct {
     bool kd_shutdown_requested; /* offline KD has no sockets or worker queue to drain */
     WiiTitleLaunch launch;
     bool launch_pending;
-    bool (*validate_launch)(void*,const WiiTitleLaunch*);
+    /* May finalize the owned image before ES accepts. False replies with a
+     * guest error and leaves the active title running. */
+    bool (*validate_launch)(void*,WiiTitleLaunch*);
     void* launch_user;
     GcnDi* di; /* borrowed device; consumer owns storage, time and disc paths */
     WiiDisc* disc; /* borrowed verified partition for explicit disc discovery */

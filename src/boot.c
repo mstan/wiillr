@@ -35,9 +35,11 @@ bool wii_native_ios_boot_memory(CPUState* cpu,u32 major) {
 bool wii_ios4_boot_memory(CPUState* cpu){return wii_native_ios_boot_memory(cpu,4);}
 
 void wii_native_program_boot(CPUState* cpu) {
-    /* Public Wii DOL entry contract (Dolphin Boot_BS2Emu.cpp SetupMSR/BAT/HID),
-     * also established by the original channel's initial processor stub.
-     * These are architectural constants, never a captured machine snapshot. */
+    /* MSR/BAT/HID and low-memory constants: Dolphin Boot_BS2Emu.cpp.
+     * SR0-15: the exercised original Nintendo NAND-title entry stub,
+     * entry+0x60..+0xa4, loads 0x80000000 then writes all sixteen SRs.
+     * The source identity is recorded in docs/native-runtime.md. These are
+     * architectural constants, never a captured machine snapshot. */
     cpu->msr=0x00002032u; /* FP | IR | DR | RI. */
     for(unsigned n=0;n<16;n++)cpu->sr[n]=0x80000000u;
     cpu->spr[1008]=0x0011c664u; /* HID0: cache/branch controls. */
