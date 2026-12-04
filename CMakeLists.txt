@@ -295,7 +295,8 @@ endif()
 target_include_directories(wii_boot PUBLIC include)
 target_link_libraries(wii_boot PUBLIC gcn_runtime_core)
 target_sources(wii_boot PRIVATE src/guest_fault.cpp)
-target_include_directories(wii_boot PRIVATE "${WIILLR_POWERPC_SOURCE_DIR}/src")
+target_include_directories(wii_boot PRIVATE
+  "${WIILLR_CORE_SOURCE_DIR}/include" "${WIILLR_POWERPC_SOURCE_DIR}/src")
 # Explicit fault throws cross C guest/ABI frames and preserve C++ cleanup.
 # This policy belongs to this Wii boundary, not other shared-core consumers.
 if(MSVC)
