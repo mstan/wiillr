@@ -37,6 +37,8 @@ typedef struct {
     u32 tb_phase;
     u64 mmio_reads, mmio_writes;
     u32 unsupported_address;
+    u64 data_faults,interpreted_data_faults;
+    bool executing_interpreted;
     u32 gpio_out,gpio_direction;
     WiiAve ave;
     u32 vi_config; /* HW_VI1CFG bit17: region/VISEL selection latch */

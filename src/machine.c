@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/machine.h"
+#include "wiillr/guest_fault.h"
 #include "debug/cost_ring.h"
 #include "cpu/timing.h"
 #include "memory/memory.h"
@@ -134,9 +135,8 @@ static u64 read_device(CPUState* cpu, u32 address, u8 width) {
     }
 #endif
     m->unsupported_address = address;
-    fprintf(stderr, "unimplemented read pc=%08x address=%08x width=%u\n", cpu->pc, address, width);
-    cpu->halted = true;
-    return 0;
+    ++m->data_faults;if(m->executing_interpreted)++m->interpreted_data_faults;
+    wii_guest_data_fault(cpu,address,cpu->pc,false);
 }
 
 static void write_device(CPUState* cpu, u32 address, u64 value, u8 width) {
@@ -266,9 +266,16 @@ static void write_device(CPUState* cpu, u32 address, u64 value, u8 width) {
     }
 #endif
     m->unsupported_address = address;
-    fprintf(stderr, "unimplemented write pc=%08x address=%08x width=%u value=%llx\n",
-            cpu->pc, address, width, (unsigned long long)value);
-    cpu->halted = true;
+    /* Peripheral/DMA callers do not execute a PPC instruction to abort.
+     * Preserve their existing failed-bus-operation path rather than attribute
+     * a DMA destination error to an unrelated current PPC instruction. */
+    if(!wii_guest_active(cpu)) {
+        fprintf(stderr,"unimplemented bus write pc=%08x address=%08x width=%u value=%llx\n",
+            cpu->pc,address,width,(unsigned long long)value);
+        cpu->halted=true;return;
+    }
+    ++m->data_faults;if(m->executing_interpreted)++m->interpreted_data_faults;
+    wii_guest_data_fault(cpu,address,cpu->pc,true);
 }
 
 static void vi_interrupt(void* user, int asserted) {

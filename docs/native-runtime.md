@@ -361,6 +361,27 @@ establish a working IOS service provider or accepted static ARM execution.
 
 ## Inspect private inputs
 
+Unmapped PPC data reads and writes raise a precise guest DSI. The failed load
+does not supply a value, update-form instructions retain their original base
+register, and later instructions do not run before the handler. A guest handler
+can return with `rfi` and resume eligible compiled code. A missing handler stops
+with a diagnostic. Non-CPU bus writes outside guest execution retain their
+failed-operation path.
+
+The Wii guest invocation boundary uses C++ exception propagation through C
+generated/interpreter frames, with `-fexceptions` on GCC/Clang and `/EHa` for
+MSVC C++ frames. These options belong to the Wii targets; changing them requires
+recompiling existing native objects. C++ service destructors run during a fault.
+Both schedulers require generated cycle publication at memory-helper calls.
+The exit report counts faulting interpreter attempts separately and includes
+them in the interpreted instruction total. Development rings record the DSI;
+player builds keep rings and control listeners disabled.
+
+The optional `test_wii_guest_fault` target compiles an original synthetic DOL
+with the selected page compiler. It checks generated and interpreted loads and
+stores, update-register precision, handler return to compiled code, host cleanup,
+and missing-handler failure. It is excluded from the default build.
+
 Supply firmware, NAND, keys and title content locally. `private/` is excluded
 from Git. Original assets and native saves must remain unmodified; runtime NAND
 writes will use isolated profiles.

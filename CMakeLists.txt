@@ -294,6 +294,27 @@ if(WIN32)
 endif()
 target_include_directories(wii_boot PUBLIC include)
 target_link_libraries(wii_boot PUBLIC gcn_runtime_core)
+target_sources(wii_boot PRIVATE src/guest_fault.cpp)
+target_include_directories(wii_boot PRIVATE "${WIILLR_POWERPC_SOURCE_DIR}/src")
+# Explicit fault throws cross C guest/ABI frames and preserve C++ cleanup.
+# This policy belongs to this Wii boundary, not other shared-core consumers.
+if(MSVC)
+  target_compile_options(wii_boot PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/EHa>")
+  target_compile_options(gcn_runtime_core PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/EHa>")
+else()
+  target_compile_options(wii_boot PUBLIC -fexceptions)
+  target_compile_options(gcn_runtime_core PRIVATE -fexceptions)
+endif()
+set(_wii_fault_fixture "${CMAKE_CURRENT_BINARY_DIR}/guest-fault-fixture")
+add_custom_command(OUTPUT "${_wii_fault_fixture}/fault_fixture.c"
+  COMMAND "${CMAKE_COMMAND}" -E env "WIILLR_CORE_SOURCE_DIR=${WIILLR_CORE_SOURCE_DIR}"
+    "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_fault_fixture.py"
+    "$<TARGET_FILE:dolrecomp>" "${_wii_fault_fixture}"
+  DEPENDS dolrecomp tests/prepare_fault_fixture.py tools/prepare_ppc.py
+  VERBATIM)
+add_executable(test_wii_guest_fault EXCLUDE_FROM_ALL tests/test_guest_fault.cpp "${_wii_fault_fixture}/fault_fixture.c")
+target_link_libraries(test_wii_guest_fault PRIVATE wii_boot)
+target_compile_definitions(test_wii_guest_fault PRIVATE DOLRECOMP_OBSERVE_CYCLES=1)
 target_link_libraries(wii_boot PUBLIC wiillr_dsp)
 target_link_libraries(wii_boot PRIVATE recomp-diagnostics-core::core recomp-persistence-core::core)
 option(WIILLR_DSP_IPO "Use supported cross-translation-unit optimization for native DSP AOT" ON)
@@ -431,14 +452,14 @@ if(WIILLR_PPC_GENERATED_DIR)
     endif()
     target_compile_definitions(wii_ppc_catalog PRIVATE DOLRECOMP_IDLE_SKIP=1)
   endif()
-  if(WIILLR_SCHED STREQUAL "deadline")
-    file(STRINGS "${WIILLR_PPC_GENERATED_DIR}/generated_abi.h" _wii_cycle_observer
-      REGEX "#define DR_PUBLISH_CYCLES")
-    if(NOT _wii_cycle_observer)
-      message(FATAL_ERROR "Deadline scheduling requires a catalog generated with cycle observation support")
-    endif()
-    target_compile_definitions(wii_ppc_catalog PRIVATE DOLRECOMP_OBSERVE_CYCLES=1)
+  # A precise fault needs the instruction's start cycles at the bus call,
+  # including on the lockstep compatibility scheduler.
+  file(STRINGS "${WIILLR_PPC_GENERATED_DIR}/generated_abi.h" _wii_cycle_observer
+    REGEX "#define DR_PUBLISH_CYCLES")
+  if(NOT _wii_cycle_observer)
+    message(FATAL_ERROR "Guest data faults require a catalog with cycle observation support")
   endif()
+  target_compile_definitions(wii_ppc_catalog PRIVATE DOLRECOMP_OBSERVE_CYCLES=1)
   target_link_libraries(wii_ppc_catalog PRIVATE wii_boot)
   add_executable(wiillr-native src/discover.c src/native.c $<TARGET_OBJECTS:wii_ppc_catalog>)
   target_include_directories(wiillr-native PRIVATE "${WIILLR_PPC_GENERATED_DIR}")
