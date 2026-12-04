@@ -53,6 +53,10 @@ std::vector<uint8_t> decode_lz11(const uint8_t* data,size_t size) {
     return result;
 }
 }
+extern "C" bool wii_program_declared(void) {
+    for(const auto& program:programs)if(program.title)return true;
+    return false;
+}
 extern "C" bool wii_program_prepare(WiiFs* fs,WiiTitleLaunch* launch,bool* direct) {
     if(!launch || !launch->image || !direct)return false;*direct=false;
     try {

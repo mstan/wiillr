@@ -302,7 +302,7 @@ static int run(int argc, char** argv) {
     if (!image) { fclose(input); return 2; }
     size_t got = fread(image, 1, (size_t)length, input);
     fclose(input);
-    if(got!=(size_t)length){free(image);return 2;}
+    if(got!=(size_t)length){fprintf(stderr,"could not read the whole title image\n");free(image);return 2;}
 #ifdef RECOMP_LAUNCHER
     if(launcher && !(menu_launcher?wii_launcher_menu_verify(image,got):wii_launcher_verify(image,got))) {
         fprintf(stderr,"launcher: boot content changed after selection\n");free(image);return 2;
@@ -311,9 +311,9 @@ static int run(int argc, char** argv) {
     WiiFs* nand=NULL;
     if(argc==8 || argc==10) {
         errno=0;unsigned long uid=strtoul(argv[argc-2],&end,10);
-        if(errno || !*argv[argc-2] || *end || uid>0xfffffffful){free(image);return 2;}
+        if(errno || !*argv[argc-2] || *end || uid>0xfffffffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
         errno=0;unsigned long gid=strtoul(argv[argc-1],&end,10);
-        if(errno || !*argv[argc-1] || *end || gid>0xfffful){free(image);return 2;}
+        if(errno || !*argv[argc-1] || *end || gid>0xfffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
 #if WIILLR_IOS_NATIVE
         nand=wii_fs_mount(argv[argc-3],(u32)uid,(u16)gid);
         if(!nand){fprintf(stderr,"invalid copied NAND profile\n");free(image);return 2;}
@@ -324,8 +324,14 @@ static int run(int argc, char** argv) {
     bool direct_entry=false;
     if(nand) {
         WiiTitleLaunch original={0};original.image=image;original.size=(u32)got;
-        const bool prepared=wii_fs_boot_title(nand,&original.title) &&
-            wii_program_prepare(nand,&original,&direct_entry);
+        const bool installed=wii_fs_boot_title(nand,&original.title);
+        /* Without declared programs, an unresolved profile title keeps the
+         * original start route; with them, it cannot be checked, so stop. */
+        if(!installed && wii_program_declared()) {
+            fprintf(stderr,"Cannot prepare the original game: the installed title for this profile was not found\n");
+            wii_fs_unmount(nand);free(image);return 2;
+        }
+        const bool prepared=!installed || wii_program_prepare(nand,&original,&direct_entry);
         image=original.image;got=original.size;
         if(!prepared){wii_fs_unmount(nand);free(image);return 2;}
     }
