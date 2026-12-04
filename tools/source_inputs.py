@@ -55,11 +55,12 @@ def checkout(destination:Path,url:str,revision:str):
     from source_checkout import checkout_exact
     return checkout_exact(destination,url,revision)
 
-def original_programs(product:dict,directory:Path)->list[dict]:
+def original_programs(product:dict,directory:Path,providers:dict|None=None)->list[dict]:
     """Every composed title supplies its original-program identity as data."""
     from provider_provenance import resolve_consumer
     descriptions=[product]
-    for provider in resolve_consumer(product,directory/'source-providers').values():
+    for name,provider in (providers if providers is not None else resolve_consumer(product,directory/'source-providers')).items():
+        if not name.startswith('title:'):continue
         path=Path(provider['path'])/'product.json'
         descriptions.append(json.loads(path.read_text(encoding='utf-8')))
     result=[]

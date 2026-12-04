@@ -38,6 +38,17 @@ The first supported title is Mega Man 9 (USA). Its boot image must match the
 installed ticket/TMD in the copied NAND profile. `--launcher-check` verifies
 that identity without opening a window or booting the game.
 
+When a channel declares a separate original program, the engine prepares that
+program internally from the same installed title. It verifies the original boot
+and content hashes, decodes the declared container, and verifies the decoded
+DOL against the program used to generate native code. Only these identities
+are compiled into the host; original program bytes come from the player's
+backup. Initial Play and ES title handoffs use the same preparation. Direct
+program entry supplies the standard Wii SDK processor/memory-mapping boundary;
+the DOL still initializes its own stack and operating-system state. Titles
+without a separate program keep their original entry stub. Raw original-DOL
+reference builds without consumer program identities retain their boot route.
+
 A WAD-import package starts without command-line arguments and creates fresh
 local game storage. The player selects the supported Mega Man 9 (USA) game WAD,
 clicks Import game WAD, then adds the optional DLC WAD on the main screen.
