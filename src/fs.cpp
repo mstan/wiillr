@@ -634,21 +634,7 @@ extern "C" int32_t wii_es_title_content_open(WiiFs* s,uint64_t title,const uint8
 static bool content_handle(WiiFs* s,uint32_t handle){return handle<32 && (s->content_handles&(1u<<handle));}
 
 static std::array<uint8_t,20> content_sha1(const std::vector<uint8_t>& bytes) {
-  std::array<uint32_t,5> h{0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
-  const size_t padded=(bytes.size()+9+63)&~size_t(63);
-  for(size_t offset=0;offset<padded;offset+=64) {
-    std::array<uint8_t,64> block{};
-    for(size_t n=0;n<64;n++) {
-      const size_t at=offset+n;
-      if(at<bytes.size())block[n]=bytes[at];else if(at==bytes.size())block[n]=0x80;
-    }
-    if(offset+64==padded) {
-      uint64_t bits=uint64_t(bytes.size())*8;
-      for(int n=63;n>=56;--n){block[n]=uint8_t(bits);bits>>=8;}
-    }
-    wiillr::sha1_compress(h,block.data());
-  }
-  std::array<uint8_t,20> hash{};for(unsigned n=0;n<5;n++)put32(hash.data()+4*n,h[n]);return hash;
+  return wiillr::sha1(bytes.data(),bytes.size());
 }
 extern "C" WiiMenuWelcomeResult wii_fs_menu_welcome(WiiFs* s,uint32_t rtc_seconds) {
   try {
@@ -676,7 +662,7 @@ extern "C" WiiMenuWelcomeResult wii_fs_menu_welcome(WiiFs* s,uint32_t rtc_second
     return wii_menu_welcome(s->root.string().c_str(),local_seconds,wii_id,true);
   }catch(const std::exception&){return WII_MENU_WELCOME_IO_ERROR;}
 }
-extern "C" bool wii_es_verify_content(WiiFs* s,uint64_t title,uint32_t index) {
+static bool read_verified_content(WiiFs* s,uint64_t title,uint32_t index,std::vector<uint8_t>& bytes) {
   try {
     InstalledTmd tmd;if(read_installed_tmd(s,title,tmd))return false;
     const uint8_t* record=nullptr;
@@ -687,13 +673,22 @@ extern "C" bool wii_es_verify_content(WiiFs* s,uint64_t title,uint32_t index) {
     if(!record)return false;
     const uint64_t size=uint64_t(be32(record+8))<<32|be32(record+12);
     if(size>64*1024*1024)return false;
-    std::vector<uint8_t> bytes(size);
+    bytes.resize(size);
     const int32_t handle=open_installed_content(s,title,index);if(handle<0)return false;
     const auto actual=wii_es_content_read(s,uint32_t(handle),bytes.data(),uint32_t(size));
     wii_es_content_close(s,uint32_t(handle));
     const auto hash=content_sha1(bytes);
     return actual==int64_t(size) && !std::memcmp(hash.data(),record+16,hash.size());
   }catch(...){return false;}
+}
+extern "C" bool wii_es_verify_content(WiiFs* s,uint64_t title,uint32_t index) {
+  std::vector<uint8_t> bytes;return read_verified_content(s,title,index,bytes);
+}
+extern "C" bool wii_es_read_verified_content(WiiFs* s,uint64_t title,uint32_t index,uint8_t** image,uint32_t* size) {
+  if(!s || !image || !size || *image)return false;
+  std::vector<uint8_t> bytes;if(!read_verified_content(s,title,index,bytes) || bytes.empty())return false;
+  auto* owned=static_cast<uint8_t*>(std::malloc(bytes.size()));if(!owned)return false;
+  std::memcpy(owned,bytes.data(),bytes.size());*image=owned;*size=uint32_t(bytes.size());return true;
 }
 extern "C" void wii_es_release_launch(WiiTitleLaunch* launch) {
   if(!launch)return;std::free(launch->image);*launch={};

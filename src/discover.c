@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Original-image runner; native code is preferred, with counted CPU fallback. */
 #include "wiillr/dol.h"
+#include "wiillr/program.h"
 #include "gcnllr/native_share.h"
 #include "wiillr/machine.h"
 #include "wiillr/boot.h"
@@ -95,6 +96,8 @@ static bool validate_launch(void* user,const WiiTitleLaunch* launch) {
 static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* profile,
     const char* library,const char* data,const char* cache,const u8* irom,const u8* coef) {
     WiiTitleLaunch launch=m->ios.launch;memset(&m->ios.launch,0,sizeof m->ios.launch);
+    bool direct_entry=false;
+    if(!wii_program_prepare(m->ios.fs,&launch,&direct_entry)) {wii_es_release_launch(&launch);return false;}
     const u64 cycles=cpu->cycles,timebase=cpu->timebase,fields=m->fields;
     const u64 reads=m->mmio_reads,writes=m->mmio_writes,operations=m->ios.operations+1;
     const u64 gather_writes=m->gx_cpu_gather_writes,gather_bytes=m->gx_cpu_gather_bytes;
@@ -126,6 +129,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     u32 entry;
     bool ok=wii_native_ios_boot_memory(cpu,(u32)launch.ios) &&
         wii_dol_load(cpu,launch.image,launch.size,&entry);
+    if(ok && direct_entry)wii_native_program_boot(cpu);
     wii_machine_init(m,cpu);
     m->exi.rtc=rtc;
 #ifdef RECOMP_LAUNCHER
@@ -298,27 +302,55 @@ static int run(int argc, char** argv) {
     if (!image) { fclose(input); return 2; }
     size_t got = fread(image, 1, (size_t)length, input);
     fclose(input);
+    if(got!=(size_t)length){fprintf(stderr,"could not read the whole title image\n");free(image);return 2;}
 #ifdef RECOMP_LAUNCHER
-    if(launcher && (got!=(size_t)length ||
-       !(menu_launcher?wii_launcher_menu_verify(image,got):wii_launcher_verify(image,got)))) {
+    if(launcher && !(menu_launcher?wii_launcher_menu_verify(image,got):wii_launcher_verify(image,got))) {
         fprintf(stderr,"launcher: boot content changed after selection\n");free(image);return 2;
     }
 #endif
+    WiiFs* nand=NULL;
+    if(argc==8 || argc==10) {
+        errno=0;unsigned long uid=strtoul(argv[argc-2],&end,10);
+        if(errno || !*argv[argc-2] || *end || uid>0xfffffffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
+        errno=0;unsigned long gid=strtoul(argv[argc-1],&end,10);
+        if(errno || !*argv[argc-1] || *end || gid>0xfffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
+#if WIILLR_IOS_NATIVE
+        nand=wii_fs_mount(argv[argc-3],(u32)uid,(u16)gid);
+        if(!nand){fprintf(stderr,"invalid copied NAND profile\n");free(image);return 2;}
+#else
+        fprintf(stderr,"filesystem needs the build-selected native IOS provider\n");free(image);return 2;
+#endif
+    }
+    bool direct_entry=false;
+    if(nand) {
+        WiiTitleLaunch original={0};original.image=image;original.size=(u32)got;
+        const bool installed=wii_fs_boot_title(nand,&original.title);
+        /* Without declared programs, an unresolved profile title keeps the
+         * original start route; with them, it cannot be checked, so stop. */
+        if(!installed && wii_program_declared()) {
+            fprintf(stderr,"Cannot prepare the original game: the installed title for this profile was not found\n");
+            wii_fs_unmount(nand);free(image);return 2;
+        }
+        const bool prepared=!installed || wii_program_prepare(nand,&original,&direct_entry);
+        image=original.image;got=original.size;
+        if(!prepared){wii_fs_unmount(nand);free(image);return 2;}
+    }
     CPUState cpu;
-    if (!cpu_init(&cpu)) { free(image); return 2; }
+    if (!cpu_init(&cpu)) {wii_fs_unmount(nand);free(image);return 2;}
     u32 entry;
-    if (got != (size_t)length || !cpu_alloc_mem2(&cpu, WII_MEM2_SIZE) ||
+    if (!cpu_alloc_mem2(&cpu, WII_MEM2_SIZE) ||
         !wii_native_ios_boot_memory(&cpu,ios_profile) ||
         !wii_dol_load(&cpu, image, got, &entry)) {
         fprintf(stderr, "invalid or unsupported title image\n");
-        cpu_free(&cpu); free(image); return 2;
+        wii_fs_unmount(nand);cpu_free(&cpu);free(image);return 2;
     }
+    if(direct_entry)wii_native_program_boot(&cpu);
     free(image);
     WiiDisc* disc=NULL;
     if(disc_path) {
         disc=wii_disc_open(disc_path,disc_key);
         if(!wii_disc_boot_memory(&cpu,disc)) {
-            fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);cpu_free(&cpu);return 2;
+            fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
         printf("{\"disc_development_boundary\":true,\"partition_authentication\":false,\"apploader_executed\":false}\n");
     }
@@ -326,15 +358,17 @@ static int run(int argc, char** argv) {
     gcn_rings_init();
     gcn_ring_watch_init();
     gcn_interpreter_capture_begin();
-    /* IOS NAND-title handoff: physical entry, translation disabled. The
-     * original entry stub initializes the PPC; no captured state is restored. */
+    /* Original DOLs keep their processor stub. A separately declared channel
+     * program enters the SDK DOL boundary established by the native loader. */
     cpu.pc = entry;
     cpu.spr[287] = PPC_BROADWAY_PVR;
     WiiMachine machine;
     wii_machine_init(&machine, &cpu);
+    machine.ios.fs=nand;
+    if(nand){machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&cpu;}
     machine.ios.disc=disc;
     if(disc && !gcn_di_set_disc(&machine.di,disc_path)) {
-        fprintf(stderr,"disc drive mount failed\n");wii_disc_close(disc);cpu_free(&cpu);return 2;
+        fprintf(stderr,"disc drive mount failed\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
     }
     if(disc) {
         /* Disc launch follows an actual Read Disc ID transaction. Keep the
@@ -345,7 +379,7 @@ static int run(int argc, char** argv) {
         gcn_di_write(&machine.di,&cpu,GCN_DI_BASE+GCN_DI_LENGTH,32,4);
         gcn_di_write(&machine.di,&cpu,GCN_DI_BASE+GCN_DI_CR,GCN_DI_CR_TSTART|GCN_DI_CR_DMA,4);
         gcn_di_tick(&cpu,(u32)machine.di.pending_cycles);
-        if(machine.di.error_code) {wii_disc_close(disc);cpu_free(&cpu);return 2;}
+        if(machine.di.error_code) {wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;}
         gcn_di_write(&machine.di,&cpu,GCN_DI_BASE+GCN_DI_SR,GCN_DI_SR_TCINT|GCN_DI_SR_DEINT,4);
     }
 #ifdef RECOMP_LAUNCHER
@@ -354,19 +388,6 @@ static int run(int argc, char** argv) {
     if(package && wii_package_menu(package))gcn_exi_sync_rtc_from_host(&machine.exi,cpu.cycles);
     wii_host_session_bind(wii_package_standalone(package)?&machine.ios:NULL);
 #endif
-    if(argc==8 || argc==10) {
-        errno=0;unsigned long uid=strtoul(argv[argc-2],&end,10);
-        if(errno || *end || uid>0xfffffffful) {cpu_free(&cpu);return 2;}
-        errno=0;unsigned long gid=strtoul(argv[argc-1],&end,10);
-        if(errno || *end || gid>0xfffful) {cpu_free(&cpu);return 2;}
-#if WIILLR_IOS_NATIVE
-        machine.ios.fs=wii_fs_mount(argv[argc-3],(u32)uid,(u16)gid);
-        if(!machine.ios.fs) {fprintf(stderr,"invalid copied NAND profile\n");cpu_free(&cpu);return 2;}
-        machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&cpu;
-#else
-        fprintf(stderr,"filesystem needs the build-selected native IOS provider\n");cpu_free(&cpu);return 2;
-#endif
-    }
 #ifdef RECOMP_LAUNCHER
     if(!product_before_gx(&machine,&cpu,launcher,visible_window,argv[1])) {
         wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;

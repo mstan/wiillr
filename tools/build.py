@@ -360,6 +360,11 @@ def main(argv: list[str] | None = None) -> int:
                "-DWIILLR_RELEASE_INPUTS=" + (inputs.as_posix() if inputs else ""),
                "-C", str(ROOT / "cmake/ReleaseBuild.cmake")]
     product_definition = ["-DWIILLR_PRODUCT_CMAKE=" + product["cmake"]] if game else []
+    if game:
+        from runtime_programs import write_program_table
+        program_table = build / 'original-programs.inc'
+        write_program_table(product, providers, inputs, program_table)
+        product_definition.append('-DWIILLR_ORIGINAL_PROGRAMS=' + program_table.as_posix())
     if game and product.get('cover'):
         product_definition.append('-DWIILLR_COVER_ART='+product['cover'])
     run(["cmake", "-S", str(ROOT), "-B", str(cpu), *initial, *common,

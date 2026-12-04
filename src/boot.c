@@ -34,6 +34,26 @@ bool wii_native_ios_boot_memory(CPUState* cpu,u32 major) {
 }
 bool wii_ios4_boot_memory(CPUState* cpu){return wii_native_ios_boot_memory(cpu,4);}
 
+void wii_native_program_boot(CPUState* cpu) {
+    /* Public Wii DOL entry contract (Dolphin Boot_BS2Emu.cpp SetupMSR/BAT/HID),
+     * also established by the original channel's initial processor stub.
+     * These are architectural constants, never a captured machine snapshot. */
+    cpu->msr=0x00002032u; /* FP | IR | DR | RI. */
+    for(unsigned n=0;n<16;n++)cpu->sr[n]=0x80000000u;
+    cpu->spr[1008]=0x0011c664u; /* HID0: cache/branch controls. */
+    cpu->spr[1011]=0x83900000u; /* HID4: Broadway extended BATs. */
+    cpu->hid2=0xe0000000u;
+    cpu->spr[528]=cpu->spr[536]=0x80001fffu;
+    cpu->spr[529]=cpu->spr[537]=0x00000002u;
+    cpu->spr[538]=0xc0001fffu;cpu->spr[539]=0x0000002au;
+    cpu->spr[560]=cpu->spr[568]=0x90001fffu;
+    cpu->spr[561]=cpu->spr[569]=0x10000002u;
+    cpu->spr[570]=0xd0001fffu;cpu->spr[571]=0x1000002au;
+    write_be32(cpu->ram+0x20,0x0d15ea5eu);write_be32(cpu->ram+0x24,1);
+    write_be32(cpu->ram+0x2c,0x23); /* Retail Wii board model. */
+    write_be32(cpu->ram+0xf8,243000000u);write_be32(cpu->ram+0xfc,729000000u);
+}
+
 bool wii_disc_boot_memory(CPUState* cpu,WiiDisc* disc) {
     u8 boot[0x440];
     if(!cpu || !cpu->ram || cpu->ram_size!=GC_MAIN_RAM_SIZE || !disc ||

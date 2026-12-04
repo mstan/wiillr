@@ -9,6 +9,10 @@
 bool wii_ios4_boot_memory(CPUState* cpu);
 /* Native development contract for the requested IOS, not original ARM boot. */
 bool wii_native_ios_boot_memory(CPUState* cpu,u32 major);
+/* SDK DOL entry after the native channel loader: translation/FPU and standard
+ * cached/uncached MEM1/MEM2 mappings. The original DOL initializes its own
+ * stack, small-data registers, BSS, exception vectors and OS services. */
+void wii_native_program_boot(CPUState*);
 /* Explicit disc DOL-entry development boundary. Reserves the live FST from
  * the game's MEM1 arena and records real disc/partition capacity metadata.
  * Does not execute an apploader or establish authenticated disc startup. */

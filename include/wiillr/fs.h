@@ -18,6 +18,9 @@ typedef struct WiiTitleLaunch {
  * before any launch effects. False means an unsupported ticket contract. */
 bool wii_es_prepare_launch(WiiFs*,uint64_t title,const uint8_t view[0xd8],WiiTitleLaunch*,int32_t* result);
 void wii_es_release_launch(WiiTitleLaunch*);
+/* Internal host provider: read original content through the installed TMD and
+ * verify its full hash. The caller owns the returned allocation (free()). */
+bool wii_es_read_verified_content(WiiFs*,uint64_t title,uint32_t index,uint8_t** image,uint32_t* size);
 /* The marked profile must be an isolated writable copy, never the input NAND. */
 WiiFs* wii_fs_mount(const char* profile,uint32_t uid,uint16_t gid);
 void wii_fs_unmount(WiiFs*);

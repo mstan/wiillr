@@ -179,6 +179,12 @@ if(WIILLR_DSP STREQUAL "hle")
   target_link_libraries(bluewake_dsp_donor PUBLIC "$<LINK_ONLY:wii_fs>")
 endif()
 target_link_libraries(wii_boot PUBLIC wii_fs)
+target_sources(wii_boot PRIVATE src/program.cpp)
+set(WIILLR_ORIGINAL_PROGRAMS "" CACHE FILEPATH "Consumer original-program identities")
+if(WIILLR_ORIGINAL_PROGRAMS)
+  set_property(SOURCE src/program.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "WIILLR_ORIGINAL_PROGRAMS=\"${WIILLR_ORIGINAL_PROGRAMS}\"")
+endif()
 target_link_libraries(wii_boot PUBLIC wii_ipc)
 add_library(wii_bluetooth STATIC third_party/dolphin-bluetooth/BTEmuHCI.cpp
   third_party/dolphin-bluetooth/Encryption.cpp

@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstddef>
 namespace wiillr {
 /* Raw SHA-1 compression, shared by installed-content verification and the
  * Hollywood engine. The caller owns initialization and message padding. */
@@ -19,5 +20,24 @@ inline void sha1_compress(std::array<uint32_t,5>& h,const uint8_t* block) {
         const uint32_t t=std::rotl(a,5)+f+e+k+w[n];e=d;d=c;c=std::rotl(b,30);b=a;a=t;
     }
     h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;
+}
+inline std::array<uint8_t,20> sha1(const uint8_t* bytes,size_t size) {
+    std::array<uint32_t,5> h{0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
+    const size_t padded=(size+9+63)&~size_t(63);
+    for(size_t offset=0;offset<padded;offset+=64) {
+        std::array<uint8_t,64> block{};
+        for(size_t n=0;n<64;n++) {
+            const size_t at=offset+n;
+            if(at<size)block[n]=bytes[at];else if(at==size)block[n]=0x80;
+        }
+        if(offset+64==padded) {
+            uint64_t bits=uint64_t(size)*8;
+            for(int n=63;n>=56;--n){block[n]=uint8_t(bits);bits>>=8;}
+        }
+        sha1_compress(h,block.data());
+    }
+    std::array<uint8_t,20> hash{};
+    for(unsigned n=0;n<20;n++)hash[n]=uint8_t(h[n/4]>>(24-8*(n%4)));
+    return hash;
 }
 }
