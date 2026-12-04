@@ -87,3 +87,15 @@ if(MINGW)
   target_compile_options(bluewake_dsp_donor PRIVATE "SHELL:-include sys/stat.h")
   target_compile_options(bluewake_dsp_adapter PRIVATE "SHELL:-include sys/stat.h")
 endif()
+
+# Donor logging retains __FILE__ even in Release. Keep useful diagnostic names
+# without embedding the maintainer's source or generated-adapter directories.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND
+   NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  foreach(_target IN ITEMS bluewake_dsp_donor bluewake_dsp_adapter)
+    target_compile_options(${_target} PRIVATE
+      "-ffile-prefix-map=${WIILLR_DSP_DONOR_SOURCE}=dsp-donor"
+      "-ffile-prefix-map=${WIILLR_DSP_HOST_SOURCE}=dsp-host"
+      "-ffile-prefix-map=${CMAKE_BINARY_DIR}=dsp-build")
+  endforeach()
+endif()
