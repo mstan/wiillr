@@ -91,10 +91,19 @@ static bool validate_launch(void* user,WiiTitleLaunch* launch) {
     WiiMachine* machine=user;
     u32 entry;
     bool direct=false;
+    const unsigned long long title=(unsigned long long)launch->title;
     if(!(launch->ios>>32==1 && (launch->ios==0x100000004ull ||
-        launch->ios==0x100000025ull || launch->ios==0x100000050ull) &&
-        wii_program_prepare(machine->ios.fs,launch,&direct) &&
-        wii_dol_validate(machine->cpu,launch->image,launch->size,&entry)))return false;
+        launch->ios==0x100000025ull || launch->ios==0x100000050ull))) {
+        if(launch->ios>>32==1)fprintf(stderr,"title launch rejected: unsupported IOS %u for %016llx\n",(u32)launch->ios,title);
+        else fprintf(stderr,"title launch rejected: unsupported IOS title %016llx for %016llx\n",(unsigned long long)launch->ios,title);
+        return false;
+    }
+    if(!wii_program_prepare(machine->ios.fs,launch,&direct)) {
+        fprintf(stderr,"title launch rejected: original program could not be prepared for %016llx\n",title);return false;
+    }
+    if(!wii_dol_validate(machine->cpu,launch->image,launch->size,&entry)) {
+        fprintf(stderr,"title launch rejected: boot program layout is invalid for %016llx\n",title);return false;
+    }
     launch->native_entry=direct;
     return true;
 }
