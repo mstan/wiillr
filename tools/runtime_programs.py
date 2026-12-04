@@ -9,12 +9,17 @@ from source_inputs import original_programs
 def write_program_table(product: dict, providers: dict, inputs: Path, output: Path) -> None:
     manifest = json.loads((inputs / 'inputs.json').read_text())
     originals = {row['title_id']: row for row in manifest.get('recipe', {}).get('originals', [])}
+    recorded = manifest.get('recipe', {}).get('input', {}).get('programs', [])
     catalog = json.loads((inputs / manifest['catalog']['path'] / 'prepared.json').read_text())
     rows = []
     for row in original_programs(product, output.parent, providers):
         program = row['program']
         if not program:
             continue  # A normal DOL retains its own original entry stub.
+        matches = [item for item in recorded if item.get('title_id') == row['title_id']]
+        if (len(matches) != 1 or matches[0].get('program') != program or
+                matches[0].get('boot_sha1') != row['boot_sha1']):
+            raise ValueError('Original program declaration differs from the compiler input receipt')
         index = program['content_index']
         codec = program.get('compression')
         if type(index) is not int or not 0 <= index <= 0xffff or codec not in (None, 'lz11'):

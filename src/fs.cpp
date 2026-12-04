@@ -734,7 +734,7 @@ extern "C" bool wii_es_prepare_launch(WiiFs* s,uint64_t title,const uint8_t* vie
     auto* owned=static_cast<uint8_t*>(std::malloc(image.size()));if(!owned){*status=-117;return true;}
     std::memcpy(owned,image.data(),image.size());
     *out={title,uint64_t(be32(header+0x44))<<32|be32(header+0x48),titles.at(title),uint32_t(size),
-          uint16_t(uint16_t(header[0x58])<<8|header[0x59]),owned};
+          uint16_t(uint16_t(header[0x58])<<8|header[0x59]),owned,false};
     *status=0;return true;
   }catch(const std::exception&){*status=-117;return true;}
 }

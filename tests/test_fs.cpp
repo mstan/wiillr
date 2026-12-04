@@ -78,7 +78,7 @@ int main(int argc,char** argv) {
   WiiTitleLaunch launch{};
   CHECK(wii_es_prepare_launch(nand,0x0001000141424344ull,launch_view.data(),&launch,&launch_result) && !launch_result);
   CHECK(launch.title==0x0001000141424344ull && launch.ios==0x100000025ull && !launch.uid && !launch.gid);
-  CHECK(launch.size==5 && !std::memcmp(launch.image,"title",5) && !wii_fs_uid(nand));
+  CHECK(launch.size==5 && !std::memcmp(launch.image,"title",5) && !launch.native_entry && !wii_fs_uid(nand));
   wii_es_release_launch(&launch);CHECK(!launch.image && !launch.size);
   launch_view[20]^=1;
   CHECK(wii_es_prepare_launch(nand,0x0001000141424344ull,launch_view.data(),&launch,&launch_result) && launch_result==-1017 && !launch.image);
@@ -90,9 +90,12 @@ int main(int argc,char** argv) {
     CHECK(cpu_init(&handoff_cpu) && cpu_alloc_mem2(&handoff_cpu,0x4000000));
     constexpr uint32_t request=0x10000200,vectors=0x10000300,id=0x10000400,view=0x10000500;
     const auto put=[&](uint32_t at,uint32_t value){mem_write32_cia(&handoff_cpu,at,value,0);};
-    for(unsigned n=0;n<3;n++) {
+    for(unsigned n=0;n<4;n++) {
       wii_ios_native_init(&handoff);wii_ipc_init(&mailbox);handoff.fs=nand;handoff.descriptors[3]=6;
-      if(n)handoff.validate_launch=[](void*,const WiiTitleLaunch* title) {
+      handoff.launch_user=&n;
+      if(n)handoff.validate_launch=[](void* user,WiiTitleLaunch* title) {
+        if(*static_cast<unsigned*>(user)==3)return false;
+        title->native_entry=true;
         return title->title==0x0001000141424344ull && title->size==5 && !std::memcmp(title->image,"title",5);
       };
       put(request,7);put(request+4,0x11223344);put(request+8,3);put(request+12,8);
@@ -104,9 +107,10 @@ int main(int argc,char** argv) {
       CHECK(wii_ios_native_tick(&handoff,&mailbox,&handoff_cpu));handoff_cpu.cycles+=6000;
       const bool handled=wii_ios_native_tick(&handoff,&mailbox,&handoff_cpu);
       if(!n)CHECK(!handled && !handoff.launch_pending && mailbox.x==1 && !mailbox.y);
-      else if(n==1)CHECK(handled && !handoff.launch_pending && handoff.result==-1017 && mailbox.y==2);
+      else if(n==1 || n==3)CHECK(handled && !handoff.launch_pending && handoff.result==-1017 && mailbox.y==2);
       else {
-        CHECK(handled && handoff.launch_pending && handoff.launch.title==0x0001000141424344ull && mailbox.y==2);
+        CHECK(handled && handoff.launch_pending && handoff.launch.title==0x0001000141424344ull &&
+              handoff.launch.native_entry && mailbox.y==2);
         CHECK(mem_read32_cia(&handoff_cpu,request,0)==7 && mem_read32_cia(&handoff_cpu,request+4,0)==0x11223344);
         wii_ipc_write(&mailbox,4,0x32,handoff_cpu.cycles);handoff_cpu.cycles+=10000;
         CHECK(wii_ios_native_tick(&handoff,&mailbox,&handoff_cpu) && !mailbox.y && handoff.launch_pending);
