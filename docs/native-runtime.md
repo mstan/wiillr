@@ -374,7 +374,7 @@ programmed PPC protection bounds still need enforcement in a combined machine.
 Unimplemented hardware and exception routing stop discovery. It does not
 establish a working IOS service provider or accepted static ARM execution.
 
-## Inspect private inputs
+## Guest data faults
 
 Unmapped PPC data reads and writes raise a precise guest DSI. The failed load
 does not supply a value, update-form instructions retain their original base
@@ -417,6 +417,8 @@ The optional external-control RID facility is separate from this data-bus path.
 Wii installs no `external_read32`/`external_write32` provider, so EAR-enabled
 `eciwx` retains the shared runtime's existing zero-return floor. This change
 does not implement that facility or establish that it is unreachable.
+
+## Inspect private inputs
 
 Supply firmware, NAND, keys and title content locally. `private/` is excluded
 from Git. Original assets and native saves must remain unmodified; runtime NAND
