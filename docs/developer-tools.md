@@ -170,6 +170,12 @@ the checkout's `external/gc-wii-core`. Only those explicit provider source files
 are read; the private catalog and genuine inputs are excluded.
 The release packager adds each platform's native
 runtime dependency closure and final notices before producing an archive.
+`tools/collect_licenses.py` also reads each staged Windows PE for runtime code
+linked into it: the MinGW-w64 CRT (every MinGW-built program or DLL), libgcc
+(GCC-compiled), and statically linked libstdc++ or winpthreads. Each adds its
+notice from `LICENSES/third-party/SOURCES.json`. A GNU-linked PE without a
+recognised MinGW-w64 runtime, or a missing or changed notice text, stops
+packaging before any notice is staged.
 Release packaging requires all four native tools; the staging helper also
 supports a source-only bundle while builds are being prepared.
 
