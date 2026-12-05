@@ -16,7 +16,7 @@
     },
     "arm-recomp-core": {
       "path": "deps/arm-recomp-core",
-      "revision": "338abb4e10285c7c8589fb5e5c9e837932bec1ec"
+      "revision": "dfce4f946f2e6e07151eab24920b3f789a46ae3b"
     },
     "recomp-ui": {
       "path": "deps/recomp-ui",

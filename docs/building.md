@@ -24,15 +24,20 @@ MinGW-w64 for the application and graphics service; `MINGW_PREFIX`, `CC` and
 `CXX` can select an installation. SDL3 and the pinned graphics/DSP dependencies
 must be available to CMake. Preserve existing build trees for incremental work.
 Use the same `--cache-dir` for titles on the same engine to reuse graphics
-sources, objects and compiler results. Fresh build trees automatically use
-installed ccache for generated PowerPC C and engine C++, not just the
-recompiler tool. Existing trees retain their compiler commands so adopting
+sources, objects and compiler results. Fresh build trees use installed ccache
+only when `CCACHE_DIR` is set during configure. This covers generated PowerPC C,
+engine C++ and the recompiler tool. Existing trees retain their compiler commands so adopting
 caching does not itself invalidate every object. To enable caching in an old
 uncached tree, set the standard CMake compiler launchers when a full recompile
 is already necessary.
-The compiler cache defaults to `compiler` under `--cache-dir`; an explicit
-`CCACHE_DIR` is preserved. Explicit CMake compiler launchers, including an empty
-launcher to disable caching, are also preserved. Without ccache the ordinary
+The canonical build entry sets `CCACHE_DIR` to `compiler` under `--cache-dir`
+unless it is already set. The folder chosen at a tree's first configure is
+fixed into its compile commands; a later direct Ninja invocation keeps using
+that folder even without the environment variable. A plain configure without
+`CCACHE_DIR` does not enable caching. Explicit CMake compiler launchers, including
+an empty launcher to disable caching for that language, are preserved. The Wii
+build disables the recompiler's separate `DOLRECOMP_USE_CCACHE` auto-selection;
+it inherits the shared launcher instead. Without ccache the ordinary
 compiler still works. Changing compiler options or an ABI still requires new
 objects; ordinary edits use the retained build tree incrementally. Do not
 delete a build tree or switch compiler launchers merely to refresh a package.
