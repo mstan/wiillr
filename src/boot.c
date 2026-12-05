@@ -4,10 +4,12 @@
  * Values are boot-contract metadata, never captured execution state. The
  * original ARM kernel implementations remain separate execution routes. */
 #include "wiillr/boot.h"
+#include "wiillr/native_ios.h"
 #include <string.h>
 
 bool wii_native_ios_boot_memory(CPUState* cpu,u32 major) {
-    if(major!=4 && major!=35 && major!=37 && major!=80)return false;
+    const WiiNativeIosProfile* profile=wii_native_ios_profile(UINT64_C(0x100000000)|major);
+    if(!profile)return false;
     if (!cpu || !cpu->ram || cpu->ram_size != GC_MAIN_RAM_SIZE ||
         !cpu->mem2 || cpu->mem2_size != WII_MEM2_SIZE) return false;
     u32 values[] = {
@@ -20,10 +22,10 @@ bool wii_native_ios_boot_memory(CPUState* cpu,u32 major) {
     if(major==35 || major==37 || major==80) {
         values[8]=values[13]=0x93600000;
         values[10]=values[12]=0x935e0000;
-        values[16]=major==35 ? 0x00230e18:major==37 ? 0x0025161f:0x00501b20;
         values[17]=major==80 ? 0x00030310:0x00030110;
         values[18]=0x93600000;values[19]=0x93620000;
     }
+    values[16]=(major<<16)|profile->revision;
     memset(cpu->ram,0,0x4000);
     for (unsigned i=0;i<sizeof values/sizeof *values;++i)
         write_be32(cpu->ram+0x3100+i*4,values[i]);

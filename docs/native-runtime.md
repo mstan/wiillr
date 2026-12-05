@@ -466,3 +466,27 @@ The GPU service's separate `GCNLLR_NATIVE_OUTPUT_SUBMISSION=queued` selection
 records immutable copy buffers and queues copy encoding, scanout and host margins
 together. Actual CPU observations and physical completion still wait. Its default
 `serial` mode remains available; queued MM9 qualification does not qualify other titles.
+
+### Native IOS presence metadata
+
+`include/wiillr/native_ios.h` is the single catalogue of native IOS title IDs
+and revisions. Both native boot/reload acceptance and ES presence consult it.
+When neither an installed ticket nor a TMD exists for a catalogue entry, the
+native provider answers the SDK's ticket-view count/views and stored-content
+count/IDs queries in host memory. A partial or malformed real installation
+takes priority and retains its existing error behavior. Other title IDs retain
+their ordinary installed-NAND behavior. Original-IOS builds do not use these
+native answers.
+
+The metadata ticket view has version0, the provider title ID and revision;
+other fields are zero. It contains no signature, key or device identity and is
+not an original entitlement. Stored-content queries describe one host
+implementation with identifier0; they do not promise an ARM content stream.
+Content open/read, full signed metadata and content-hash checks still require
+the original installed bytes. No ticket, TMD, content or UID entry is written.
+
+The first substitution for each title in a session logs
+`reason=native-provider WARNING not-installed-in-backup`. The exit summary
+records query and distinct-title counts. `native_presence()` in `src/fs.cpp`
+is the single policy decision point where a future require-real setting would
+belong; no such setting currently exists. A session spans Menu/channel handoffs.

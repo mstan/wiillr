@@ -43,6 +43,9 @@ bool wii_fs_menu_library_write(WiiFs*,const uint64_t titles[WIILLR_MENU_LIBRARY_
 /* Optional UTF-8 channels.cfg from this profile; bounded and reparse-safe. */
 bool wii_fs_menu_library_config(WiiFs*,uint8_t* data,uint32_t capacity,uint32_t* size);
 int32_t wii_es_set_uid(WiiFs*,uint32_t caller_uid,uint64_t title);
+/* One host session spans Menu/title handoffs; presence never writes NAND. */
+void wii_es_native_presence_begin(void);
+void wii_es_native_presence_summary(void);
 /* Actual /title directories, including titles whose content is absent.
  * A non-null output receives up to capacity big-endian title IDs; count is
  * the total. This query does not establish content or signature validity. */

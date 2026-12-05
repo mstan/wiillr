@@ -4,6 +4,7 @@ extern "C" {
 #include "wiillr/ios.h"
 }
 #include <array>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -239,6 +240,60 @@ int main(int argc,char** argv) {
     mem_write32_cia(&cpu,message+12,op,0);mem_write32_cia(&cpu,message+16,inputs,0);
     mem_write32_cia(&cpu,message+20,outputs,0);mem_write32_cia(&cpu,message+24,0x1000,0);
   };
+#if WIILLR_IOS_NATIVE
+  // Native IOS presence is an ES metadata answer, never an installed file.
+  const auto presence_count=[&](uint32_t high,uint32_t low,uint32_t op) {
+    mem_write32_cia(&cpu,0x1100,high,0);mem_write32_cia(&cpu,0x1104,low,0);
+    mem_write32_cia(&cpu,0x1000,0x1100,0);mem_write32_cia(&cpu,0x1004,8,0);
+    mem_write32_cia(&cpu,0x1008,buffer,0);mem_write32_cia(&cpu,0x100c,4,0);
+    es_request(op,1,1);
+    return exchange() && !mem_read32_cia(&cpu,message+4,0)?mem_read32_cia(&cpu,buffer,0):UINT32_MAX;
+  };
+  for(const auto major:{37u,4u,35u,80u})CHECK(presence_count(1,major,0x12)==1);
+  CHECK(!presence_count(1,99,0x12) && !presence_count(0x10001,37,0x12));
+  CHECK(presence_count(1,37,0x10)==1);
+  mem_write32_cia(&cpu,0x1120,1,0);
+  mem_write32_cia(&cpu,0x1008,0x1120,0);mem_write32_cia(&cpu,0x100c,4,0);
+  mem_write32_cia(&cpu,0x1010,buffer,0);mem_write32_cia(&cpu,0x1014,0xd8,0);
+  es_request(0x13,2,1);
+  CHECK(exchange() && !mem_read32_cia(&cpu,message+4,0));
+  CHECK(mem_read32_cia(&cpu,buffer+16,0)==1 && mem_read32_cia(&cpu,buffer+20,0)==37);
+  CHECK(cpu.mem2[0x400+26]==0x16 && cpu.mem2[0x400+27]==0x1f);
+  mem_write32_cia(&cpu,0x1014,4,0);es_request(0x11,2,1);
+  CHECK(exchange() && !mem_read32_cia(&cpu,message+4,0) && !mem_read32_cia(&cpu,buffer,0));
+  CHECK(!fs::exists(root/"ticket/00000001") && !fs::exists(root/"title/00000001"));
+  CHECK(fs::file_size(root/"sys/uid.sys")==sizeof uid_record);
+  // A real installation, including a partial or malformed one, takes priority.
+  fs::create_directories(root/"ticket/00000001");
+  auto ios_ticket=ticket;ios_ticket[0x1d7]=0xa5;
+  std::fill(ios_ticket.begin()+0x1dc,ios_ticket.begin()+0x1e4,0);
+  ios_ticket[0x1df]=1;ios_ticket[0x1e3]=37;
+  const auto ios_ticket_path=root/"ticket/00000001/00000025.tik";
+  {std::ofstream real(ios_ticket_path,std::ios::binary);for(int i=0;i<2;++i)real.write(reinterpret_cast<const char*>(ios_ticket.data()),ios_ticket.size());}
+  CHECK(presence_count(1,37,0x12)==2);
+  std::ofstream(ios_ticket_path,std::ios::binary)<<'x';
+  CHECK(presence_count(1,37,0x12)==UINT32_MAX);
+  CHECK(fs::remove(ios_ticket_path) && fs::remove(root/"ticket/00000001"));
+  fs::create_directories(root/"title/00000001/00000025/content");
+  auto ios_tmd=tmd;std::fill(ios_tmd.begin()+0x18c,ios_tmd.begin()+0x194,0);
+  ios_tmd[0x18f]=1;ios_tmd[0x193]=37;
+  std::ofstream(root/"title/00000001/00000025/content/title.tmd",std::ios::binary).write(reinterpret_cast<const char*>(ios_tmd.data()),ios_tmd.size());
+  CHECK(!presence_count(1,37,0x12));
+  CHECK(fs::remove(root/"title/00000001/00000025/content/title.tmd"));
+  CHECK(fs::remove(root/"title/00000001/00000025/content") && fs::remove(root/"title/00000001/00000025"));
+  CHECK(fs::remove(root/"title/00000001"));
+  // A native metadata answer never provides IOS bytes or admits an unserved IOS.
+  std::array<uint8_t,0xd8> ios_view{};uint32_t ios_views=0;
+  CHECK(!wii_es_ticket_views(nand,0x100000025ull,ios_view.data(),1,&ios_views) && ios_views==1);
+  CHECK(wii_es_title_content_open(nand,0x100000025ull,ios_view.data(),0)<0);
+  CHECK(!wii_es_verify_content(nand,0x100000025ull,0));
+  ios.validate_launch=[](void*,WiiTitleLaunch*){return true;};
+  mem_write32_cia(&cpu,0x1100,1,0);mem_write32_cia(&cpu,0x1104,99,0);
+  mem_write32_cia(&cpu,0x1008,buffer,0);mem_write32_cia(&cpu,0x100c,0xd8,0);
+  std::memcpy(cpu.mem2+0x400,ios_view.data(),ios_view.size());es_request(8,2,0);
+  CHECK(exchange() && int32_t(mem_read32_cia(&cpu,message+4,0))==-1028 && !ios.launch_pending);
+  ios.validate_launch=nullptr;
+#endif
   ios.descriptors[2]=10;
   // Original NCDLockWirelessDriver closes its IPC descriptor immediately;
   // Unlock opens a different descriptor and supplies the opaque handle.
