@@ -26,8 +26,10 @@ must be available to CMake. Preserve existing build trees for incremental work.
 Use the same `--cache-dir` for titles on the same engine to reuse graphics
 sources, objects and compiler results. Fresh build trees use installed ccache
 only when `CCACHE_DIR` is set during configure. This covers generated PowerPC C,
-engine C++ and the recompiler tool. Existing trees retain their compiler commands so adopting
-caching does not itself invalidate every object. To enable caching in an old
+engine C++ and the recompiler tool. Existing trees retain their game and engine
+compiler commands, so adopting caching does not invalidate the catalogue. In a
+tree first configured with the recompiler's own `DOLRECOMP_USE_CCACHE` caching,
+the recompiler tool's objects rebuild once without it. To enable caching in an old
 uncached tree, set the standard CMake compiler launchers when a full recompile
 is already necessary.
 The canonical build entry sets `CCACHE_DIR` to `compiler` under `--cache-dir`
