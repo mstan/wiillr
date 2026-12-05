@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from product import load as load_product
@@ -34,6 +35,7 @@ import release_policy
 from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
     sha, stream_sha, run, tool, regular, copy_file, copy_tree, lookup, PE,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
+import collect_licenses
 
 
 def members(root: Path, *, path_policy=None) -> dict[str, dict]:
@@ -54,6 +56,44 @@ def require_player_build(products: dict, build: Path, executable: Path | None) -
     if executable is not None:
         require(executable.is_file() and sha(executable)==products.get('native_sha256'),
                 'Native executable differs from the recorded player build')
+
+
+def source_revision(root: Path) -> str:
+    return subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                                   text=True, encoding='utf-8').strip()
+
+
+def source_repository(root: Path) -> str:
+    url = subprocess.check_output(['git','-C',str(root),'remote','get-url','origin'],encoding='utf-8').strip()
+    if url.startswith('git@'):
+        host, path = url[4:].split(':',1); url = 'https://' + host + '/' + path
+    parsed = urlsplit(url)
+    require(bool(parsed.hostname and parsed.scheme in {'https','ssh'}), 'A public source repository URL is required')
+    return 'https://' + parsed.hostname + parsed.path.removesuffix('.git')
+
+
+def package_provenance(products: dict, repo: Path, engine: Path,
+                       compiled_engine: str | None, documentation: str | None) -> dict:
+    compiled = products.get('engine', {}).get('source_revision') or compiled_engine
+    require(bool(compiled and re.fullmatch(r'[0-9a-f]{40}', compiled)),
+            'Legacy build receipt needs --compiled-engine-revision; no compilation is needed')
+    if compiled_engine:
+        require(compiled == compiled_engine, 'Compiled engine override differs from the build receipt')
+    subprocess.run(['git','-C',str(engine),'merge-base','--is-ancestor',compiled,'origin/main'],check=True)
+    doc = documentation or source_revision(repo)
+    require(bool(re.fullmatch(r'[0-9a-f]{40}', doc)), 'Documentation needs an exact source revision')
+    require(subprocess.check_output(['git','-C',str(repo),'rev-parse',doc+'^{tree}'],text=True).strip() ==
+            subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD^{tree}'],text=True).strip(),
+            'Documentation revision differs from the selected source tree')
+    compiled_title = products.get('consumer', {}).get('source_revision')
+    if compiled_title:
+        subprocess.run(['git','-C',str(repo),'merge-base','--is-ancestor',compiled_title,doc],check=True)
+    return {'compiled': {'title': compiled_title, 'engine': compiled,
+                         'providers': {name: item['revision'] for name,item in products.get('providers',{}).items()},
+                         'executable_sha256': products.get('native_sha256'),
+                         'configuration': products['release_configuration']},
+            'documentation': {'repository': source_repository(repo), 'commit': doc},
+            'packaging': {'repository': source_repository(engine), 'commit': source_revision(engine)}}
 
 
 def archive(stage: Path, output: Path, platform: str, *, path_policy=None) -> dict:
@@ -110,6 +150,8 @@ def main(argv=None):
     parser.add_argument("--native-exe", type=Path)
     parser.add_argument("--gx-library", type=Path)
     parser.add_argument("--product-file", type=Path, help="Consumer-owned product.json")
+    parser.add_argument('--compiled-engine-revision', help='Exact engine source revision for an older build receipt')
+    parser.add_argument('--documentation-revision', help='Exact documentation commit; its tree must match --repo')
     args = parser.parse_args(argv)
     product = load_product(args.product_file, args.product)
     require(args.platform is not None, "Supply --platform for this packaging host")
@@ -126,6 +168,7 @@ def main(argv=None):
     products = json.loads(metadata.read_text(encoding="utf-8"))
     if args.product!='wiillr':require(args.native_exe is not None,'Game packaging needs its native executable')
     require_player_build(products,build,args.native_exe)
+    provenance = package_provenance(products,repo,engine,args.compiled_engine_revision,args.documentation_revision)
     def path(value):
         p = Path(value); return p.resolve() if p.is_absolute() else (build / p).resolve()
     require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
@@ -166,6 +209,7 @@ def main(argv=None):
             name = title + (".exe" if args.platform == "windows" else "")
             exe = copy_file(args.native_exe, runtime / name)
             gx = copy_file(args.gx_library, resources / args.gx_library.name)
+            project_payloads = {exe.relative_to(stage).as_posix(), gx.relative_to(stage).as_posix()}
             assets = path(products.get("assets", "bin/assets")); copy_tree(assets, resources / "assets")
             payload = dict(product["package"])
             require(set(payload)-{"DisableHomeMenu"} in ({"Nand", "Boot", "Uid", "Gid", "Ios"}, {"Import", "Boot", "Uid", "Gid", "Ios"}), "Invalid consumer package fields")
@@ -208,6 +252,7 @@ def main(argv=None):
             if args.platform == "windows":
                 seeds = [Path(p) for p in staged if Path(p).suffix.lower() in (".exe", ".dll")]
             runtime = stage / "bin"
+            project_payloads = {p.relative_to(stage).as_posix() for p in seeds}
         copy_file(readme, stage / "README.md"); copy_tree(licenses, stage / "LICENSES")
         # Product READMEs use the same relative links as their source docs.
         for document in sorted((repo / "docs").glob("*.md")):
@@ -231,7 +276,12 @@ def main(argv=None):
             if game:
                 run([tool("codesign"), "--force", "--deep", "--sign", "-", str(app)])
                 run([tool("codesign"), "--verify", "--deep", "--strict", str(app)])
+        notices = collect_licenses.collect(stage=stage,engine=engine,title=repo,products=products,
+            project_files=project_payloads,provenance=provenance,build_dir=build)
+        (stage/'PACKAGE-RECEIPT.json').write_text(json.dumps(provenance,indent=2)+'\n',encoding='utf-8')
+        collect_licenses.verify(stage,notices)
         report = archive(stage, artifact, args.platform,path_policy=path_policy)
+        report['source_identity'] = provenance
         report.update(product=args.product, version=args.version, platform=args.platform, arch=args.arch, dependency_closure=closure)
         artifact.with_name(artifact.name + ".manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: report[key] for key in ("archive", "sha256", "bytes", "dependency_closure")}))

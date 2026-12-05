@@ -379,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     run(["cmake", "--build", str(cpu), "--config", "Release", "--parallel", str(args.jobs), "--target", *targets],environment=gpu_environment)
     extension = ".exe" if os.name == "nt" else ""
     products = {"product": args.product, "version": args.version, "arch": arch,
+                "engine": {"source_revision": subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip()},
                 "assets": str(binary / "assets"), "dependency_dirs": [str(binary)],
                 "licenses_dir": str(build / "licenses"), "input_identity": identity,
                 "readme": product.get("readme", str(ROOT / "docs/developer-tools.md")),

@@ -1,0 +1,134 @@
+{
+  "Dawn": {
+    "file": "Dawn-LICENSE.txt",
+    "repository": "https://github.com/google/dawn",
+    "commit": "266c1cf8de969a364afa4fa49311631fc99a881e",
+    "path": "LICENSE",
+    "blob": "08e7ccc4f95d780198170d8fa50aece5826b71c7"
+  },
+  "DirectXShaderCompiler": {
+    "file": "DirectXShaderCompiler-LICENSE.txt",
+    "repository": "https://github.com/microsoft/DirectXShaderCompiler",
+    "commit": "363b46013d143973d69939a2ad52b186d2c77558",
+    "path": "LICENSE.TXT",
+    "blob": "8987f9b91c3bbd6c86dc103ecd4038ec9dfcc2af"
+  },
+  "Lato": {
+    "file": "Lato-OFL.txt",
+    "repository": "https://github.com/hakger/latolatin-webfont",
+    "commit": "4a7162e18a6a01f2ce87dec05c4e4605d8167eb6",
+    "path": "OFL.txt",
+    "blob": "8a7280ecca85087ff31c749538491284abcbec64"
+  },
+  "NotoSansSymbols2": {
+    "file": "NotoSansSymbols2-OFL.txt",
+    "repository": "https://github.com/notofonts/symbols",
+    "commit": "c42cbaee99cb13013814864f8081d8c18656ec02",
+    "path": "OFL.txt",
+    "blob": "7c95767f5c669c448148e7e6c8fc4ee2c85128b1"
+  },
+  "NotoEmoji": {
+    "file": "NotoEmoji-OFL.txt",
+    "repository": "https://github.com/googlefonts/noto-emoji",
+    "commit": "99701e07d3d1fe1bdbcdb14964547f0fd592966f",
+    "path": "LICENSE",
+    "blob": "d09d3d0e09169f6747754e6b25faf5ba5ef6402d"
+  },
+  "OpenMoji": {
+    "file": "OpenMoji-LICENSE.txt",
+    "repository": "https://github.com/hfg-gmuend/openmoji",
+    "commit": "d638d9896acc2c850af92ad85ffeaab9d3f8c398",
+    "path": "LICENSE.txt",
+    "blob": "cc3e2459dc5c46f1936b6e3b54137099063818e0"
+  },
+  "gcc-runtime": {
+    "repository": "https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html",
+    "files": [
+      "gcc-runtime/COPYING3",
+      "gcc-runtime/COPYING.RUNTIME",
+      "gcc-runtime/COPYING.LIB"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "winpthreads": {
+    "repository": "https://www.mingw-w64.org/",
+    "files": [
+      "winpthreads/COPYING"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "zstd": {
+    "repository": "https://github.com/facebook/zstd",
+    "files": [
+      "zstd/LICENSE"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "bzip2": {
+    "repository": "https://sourceware.org/bzip2/",
+    "files": [
+      "bzip2/LICENSE"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "SDL3": {
+    "repository": "https://github.com/libsdl-org/SDL",
+    "files": [
+      "SDL3/LICENSE.txt"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "SQLite": {
+    "repository": "https://sqlite.org/copyright.html",
+    "files": [
+      "SQLite/LICENSE"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "zlib": {
+    "repository": "https://zlib.net/zlib_license.html",
+    "files": [
+      "zlib/LICENSE"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "libpng": {
+    "repository": "https://libpng.org/pub/png/src/libpng-LICENSE.txt",
+    "files": [
+      "libpng/LICENSE"
+    ],
+    "distribution": "MSYS2 mingw64 packaged notices"
+  },
+  "notice_sha256": {
+    "Dawn-LICENSE.txt": "0493f897193af1796d5054659f45ec7d4c5af648fa67a99f01d30e55cc805abc",
+    "DirectXShaderCompiler-LICENSE.txt": "27a49e35d1da96eba18fba54bc882667ff0ff8c0254f16f2b6e165d605ba7df8",
+    "Lato-OFL.txt": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5",
+    "NotoEmoji-OFL.txt": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b",
+    "NotoSansSymbols2-OFL.txt": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0",
+    "OpenMoji-LICENSE.txt": "5e436ff8ffbb77d8607220e9bce20c8915d860010feeb6c1ebef5a85688e9b39",
+    "bzip2/LICENSE": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+    "gcc-runtime/COPYING.LIB": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861",
+    "gcc-runtime/COPYING.RUNTIME": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+    "gcc-runtime/COPYING3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "libpng/LICENSE": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526",
+    "SDL3/LICENSE.txt": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+    "SQLite/LICENSE": "0b76663a90e034f3d7f2af5bfada4cedec5ebc275361899eccc5c18e6f01ff1f",
+    "winpthreads/COPYING": "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177",
+    "zlib/LICENSE": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+    "zstd/LICENSE": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+    "Microsoft-VC-Runtime.txt": "f43be350e33d87a29cdb7bcb2cf9477497f349a7dfacb4c7bc430a7a0f6987d8",
+    "fmt/LICENSE": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8"
+  },
+  "Microsoft-VC-Runtime": {
+    "url": "https://visualstudio.microsoft.com/wp-content/uploads/2021/09/Visual-C-Runtime-2015-2022-License-1.docx",
+    "source_sha256": "f1e3d56ceb2ad68aae0711b910375009e651ac5530fa0760f0dea6e81e54fae1",
+    "file": "Microsoft-VC-Runtime.txt"
+  },
+  "fmt": {
+    "files": [
+      "fmt/LICENSE"
+    ],
+    "repository": "https://github.com/fmtlib/fmt",
+    "version": "12.1.0"
+  }
+}
