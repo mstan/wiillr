@@ -291,7 +291,7 @@ int main(int argc,char** argv) {
   mem_write32_cia(&cpu,0x1100,1,0);mem_write32_cia(&cpu,0x1104,99,0);
   mem_write32_cia(&cpu,0x1008,buffer,0);mem_write32_cia(&cpu,0x100c,0xd8,0);
   std::memcpy(cpu.mem2+0x400,ios_view.data(),ios_view.size());es_request(8,2,0);
-  CHECK(exchange() && int32_t(mem_read32_cia(&cpu,message+4,0))==-1017 && !ios.launch_pending);
+  CHECK(exchange() && int32_t(mem_read32_cia(&cpu,message+4,0))==-1028 && !ios.launch_pending);
   ios.validate_launch=nullptr;
 #endif
   ios.descriptors[2]=10;
