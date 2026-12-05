@@ -181,6 +181,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     m->exi.rtc=rtc;
 #ifdef RECOMP_LAUNCHER
     wii_host_session_bind(wii_package_standalone(package)?&m->ios:NULL);
+    wii_home_menu_mod_bind(&m->ios,wii_package_home_menu_disabled(package));
 #endif
     m->fields=fields;m->mmio_reads=reads;m->mmio_writes=writes;
     m->data_faults=faults;m->interpreted_data_faults=interpreted_faults;
@@ -435,6 +436,7 @@ static int run(int argc, char** argv) {
      * Direct CLI QA keeps its fixed RTC. Title handoffs preserve this state. */
     if(package && wii_package_menu(package))gcn_exi_sync_rtc_from_host(&machine.exi,cpu.cycles);
     wii_host_session_bind(wii_package_standalone(package)?&machine.ios:NULL);
+    wii_home_menu_mod_bind(&machine.ios,wii_package_home_menu_disabled(package));
 #endif
 #ifdef RECOMP_LAUNCHER
     if(!product_before_gx(&machine,&cpu,launcher,visible_window,argv[1])) {
@@ -526,6 +528,7 @@ static int run(int argc, char** argv) {
             input_state=inputs[input_next++].input;input_pending=true;
         }
         if(input_pending && machine.ios.bluetooth) {
+            wii_home_menu_mod_filter(&machine.ios,&input_state);
             if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)) {
                 fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
             }

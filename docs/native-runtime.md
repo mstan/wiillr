@@ -29,6 +29,8 @@ its own game and DLC controls. Fresh launcher settings use Fit to screen;
 existing choices and the window geometry survive title handoffs. F1 opens
 in-session settings. Keyboard HOME defaults to A and can be rebound under
 Controller; this is separate from typing through the USB keyboard peripheral.
+Direct-to-game packages disable the original Wii HOME overlay by default.
+F1 still opens the in-session launcher settings. Wii Menu packages retain HOME.
 
 An optional shared pre-boot UI is available in the strict native build with
 `-DWIILLR_LAUNCHER=ON` (SDL3, native IOS and native graphics required).
@@ -89,8 +91,16 @@ Fresh profiles reserve the game UID before DLC installation. Existing profiles
 reuse their installed UID and retain native progress, licenses and settings.
 The first virtual controller pairs automatically through the normal Bluetooth
 authentication and key-storage flow. Existing controller pairings are reused.
-HOME's Wii Menu action returns to the launcher when the original Menu is not
-installed; an installed original Menu retains its normal launch route.
+The shared hidden `disable-home-menu` input mod removes the Remote HOME button
+for all four players, including pointer, scripted and development input. It does
+not alter guest code or other buttons. Its default is on for game packages and
+off for the Wii Menu title. A title can select either policy with
+`"DisableHomeMenu": 0` or `1` in its product.json `package` object; the engine's
+packager carries that data into game.ini. No launcher control is added. If a
+title keeps HOME enabled, the existing return route remains: a standalone host
+returns to its launcher when the original Menu is absent, or requests the
+installed original Menu when present. That installed-Menu handoff is not
+qualified by the direct-to-game policy.
 
 Native IOS provisions an unconfigured network profile as wired Connection 1,
 with automatic IP/DNS. It upgrades the former empty generated default; newly

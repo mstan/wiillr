@@ -14,8 +14,16 @@
 enum { IOS_DEFERRED = 4 }; /* Preserve existing 2/3 asynchronous ACK results. */
 static WiiIosNative* host_session_owner;
 static bool host_menu_return;
+static WiiIosNative* home_menu_mod_owner;
 void wii_host_session_bind(WiiIosNative* ios){host_session_owner=ios;host_menu_return=false;}
 bool wii_host_session_menu_requested(const WiiIosNative* ios){return ios && host_session_owner==ios && host_menu_return;}
+void wii_home_menu_mod_bind(WiiIosNative* ios,bool enabled){
+    home_menu_mod_owner=enabled?ios:NULL;
+    if(home_menu_mod_owner)fprintf(stderr,"[input-mod] disable-home-menu=1\n");
+}
+void wii_home_menu_mod_filter(const WiiIosNative* ios,WiiBluetoothInput* input) {
+    if(ios && home_menu_mod_owner==ios && input)input->buttons&=~0x8000u;
+}
 
 typedef struct {u32 message;u64 ready_at;} IpcRequest;
 typedef struct IpcRequests {
@@ -144,6 +152,7 @@ static u8* ios_memory(CPUState* cpu,u32 address,u32* available) {
 
 void wii_ios_native_init(WiiIosNative* ios) {
     if(host_session_owner==ios)wii_host_session_bind(NULL);
+    if(home_menu_mod_owner==ios)wii_home_menu_mod_bind(NULL,false);
     forget_requests(ios);
     memset(ios,0,sizeof *ios);
     // Sample the host clock once. Subsequent native KD time advances only
@@ -154,7 +163,7 @@ void wii_ios_native_init(WiiIosNative* ios) {
         if(getenv("WIILLR_IOS_TRACE"))fprintf(stderr,"native IOS UTC seed=%llu epoch=unix clock=729000000\n",(unsigned long long)ios->kd_utc);
     }
 }
-void wii_ios_native_destroy(WiiIosNative* ios){if(host_session_owner==ios)wii_host_session_bind(NULL);forget_requests(ios);wii_es_release_launch(&ios->launch);wii_bluetooth_destroy(ios->bluetooth);ios->bluetooth=NULL;}
+void wii_ios_native_destroy(WiiIosNative* ios){if(host_session_owner==ios)wii_host_session_bind(NULL);if(home_menu_mod_owner==ios)wii_home_menu_mod_bind(NULL,false);forget_requests(ios);wii_es_release_launch(&ios->launch);wii_bluetooth_destroy(ios->bluetooth);ios->bluetooth=NULL;}
 static void di_registers(WiiIosNative* ios,CPUState* cpu) {
     gcn_di_write(ios->di,cpu,GCN_DI_BASE+GCN_DI_SR,
         GCN_DI_SR_TCINT|GCN_DI_SR_DEINT|GCN_DI_SR_TCINTMASK|GCN_DI_SR_DEINTMASK,4);
