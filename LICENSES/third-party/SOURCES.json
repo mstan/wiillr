@@ -13,6 +13,14 @@
     "path": "LICENSE.TXT",
     "blob": "8987f9b91c3bbd6c86dc103ecd4038ec9dfcc2af"
   },
+  "DirectXShaderCompiler-dxil": {
+    "file": "DirectXShaderCompiler-dxil-LICENSE-MS.txt",
+    "repository": "https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2502",
+    "archive": "dxc_2025_02_20.zip",
+    "archive_sha256": "70b1913a1bfce4a3e1a5311d16246f4ecdf3a3e613abec8aa529e57668426f85",
+    "path": "LICENSE-MS.txt",
+    "covers": "Microsoft-signed dxil.dll 1.8.2502.11 from the pinned Dawn prebuilt"
+  },
   "Lato": {
     "file": "Lato-OFL.txt",
     "repository": "https://github.com/hakger/latolatin-webfont",
@@ -102,6 +110,7 @@
   "notice_sha256": {
     "Dawn-LICENSE.txt": "0493f897193af1796d5054659f45ec7d4c5af648fa67a99f01d30e55cc805abc",
     "DirectXShaderCompiler-LICENSE.txt": "27a49e35d1da96eba18fba54bc882667ff0ff8c0254f16f2b6e165d605ba7df8",
+    "DirectXShaderCompiler-dxil-LICENSE-MS.txt": "734f72f239fe7b07b4c7203f294c1a7ce27095687278bab7e56d630d7c672963",
     "Lato-OFL.txt": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5",
     "NotoEmoji-OFL.txt": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b",
     "NotoSansSymbols2-OFL.txt": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0",

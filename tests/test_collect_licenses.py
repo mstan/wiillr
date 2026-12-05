@@ -88,6 +88,43 @@ class NoticeCatalog(unittest.TestCase):
         with self.assertRaisesRegex(notices.NoticeError,'notice is missing'):
             notices.verify(self.stage,receipt)
 
+    def test_dxil_gets_microsoft_terms_and_dxcompiler_gets_llvm_ncsa(self):
+        real = Path(__file__).parents[1]/'LICENSES/third-party'
+        names = ('SOURCES.json','DirectXShaderCompiler-LICENSE.txt','DirectXShaderCompiler-dxil-LICENSE-MS.txt')
+        for name in names:
+            self.write(self.engine/'LICENSES/third-party'/name,(real/name).read_bytes())
+        self.write(self.stage/'dxil.dll',b'MZdxil fixture')
+        self.write(self.stage/'dxcompiler.dll',b'MZdxcompiler fixture')
+        receipt = self.collect()
+        by_path = {a['path']:a['components'] for a in receipt['artifacts']}
+        self.assertEqual(by_path['dxil.dll'],['DirectXShaderCompiler-dxil'])
+        self.assertEqual(by_path['dxcompiler.dll'],['DirectXShaderCompiler'])
+        ms = (self.stage/'LICENSES/DirectXShaderCompiler-dxil/DirectXShaderCompiler-dxil-LICENSE-MS.txt').read_bytes()
+        ncsa = (self.stage/'LICENSES/DirectXShaderCompiler/DirectXShaderCompiler-LICENSE.txt').read_bytes()
+        self.assertEqual(ms,(real/names[2]).read_bytes())
+        self.assertEqual(ncsa,(real/names[1]).read_bytes())
+        self.assertTrue(ms.startswith(b'MICROSOFT SOFTWARE LICENSE TERMS'))
+        self.assertIn(b'University of Illinois/NCSA',ncsa)
+        self.assertNotIn(b'NCSA',ms)
+        notices.verify(self.stage,receipt)
+
+    def test_code_signature_source_archives_and_doc_images_are_classified(self):
+        self.write(self.stage/'Game.app/Contents/_CodeSignature/CodeResources',b'<?xml version="1.0"?>')
+        self.write(self.stage/'source/wiillr-src.tar.gz',b'\x1f\x8bsource fixture')
+        self.write(self.stage/'source/wiillr-src.zip',b'PK\x03\x04source fixture')
+        image = b'\x89PNG\r\n\x1a\ndoc image fixture'
+        self.write(self.title/'docs/images/wiillr-tools.png',image)
+        self.write(self.stage/'docs/images/wiillr-tools.png',image)
+        self.write(self.stage/'images/wiillr-tools.png',image)
+        receipt = self.collect()
+        by_path = {a['path']:a['components'] for a in receipt['artifacts']}
+        self.assertEqual(by_path['docs/images/wiillr-tools.png'],['Title'])
+        self.assertEqual(by_path['images/wiillr-tools.png'],['Title'])
+        notices.verify(self.stage,receipt)
+        self.write(self.stage/'docs/images/other.png',image+b'changed')
+        with self.assertRaisesRegex(notices.NoticeError,'staged image'):
+            self.collect()
+
 
 if __name__ == '__main__':
     unittest.main()

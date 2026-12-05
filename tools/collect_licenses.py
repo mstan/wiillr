@@ -22,7 +22,7 @@ class NoticeError(ValueError):
 
 LIBRARIES = {
     'webgpu_dawn': 'Dawn', 'libwebgpu_dawn': 'Dawn',
-    'dxcompiler': 'DirectXShaderCompiler', 'dxil': 'DirectXShaderCompiler',
+    'dxcompiler': 'DirectXShaderCompiler', 'dxil': 'DirectXShaderCompiler-dxil',
     'libstdc++-6': 'gcc-runtime', 'libstdc++': 'gcc-runtime',
     'libgcc_s_seh-1': 'gcc-runtime', 'libgcc_s': 'gcc-runtime',
     'libwinpthread-1': 'winpthreads', 'libwinpthread': 'winpthreads',
@@ -62,6 +62,8 @@ def library_name(name: str) -> str:
 
 
 def file_kind(path: Path) -> str:
+    if '_CodeSignature' in path.parts or (path.parent.name == 'source' and path.name.endswith(('.tar.gz', '.zip'))):
+        return 'text'  # signatures and audited corresponding-source archives carry no payload notice
     with path.open('rb') as stream:
         magic = stream.read(12)
     if magic.startswith((b'MZ', b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
@@ -176,7 +178,7 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
         elif kind == 'image':
             if cover and relative.endswith('/boxart.tga') and same_file(path, cover):
                 components = ['Title']
-            elif relative.startswith('images/') and same_file(path, title / 'docs' / relative):
+            elif (doc := relative.removeprefix('docs/')).startswith('images/') and same_file(path, title / 'docs' / doc):
                 components = ['Title']
             elif ui and path.name == 'flags.png' and same_file(path, ui / 'assets/common/img/flags.png'):
                 select('NotoEmoji')
