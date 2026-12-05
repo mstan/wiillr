@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/ios.h"
+#include "wiillr/guest_fault.h"
 #include "wiillr/host_session.h"
 #include "wiillr/network_profile.h"
 #include "peripherals_internal.h"
@@ -1031,7 +1032,11 @@ bool wii_ios_native_stm_event(WiiIosNative* ios,CPUState* cpu,u32 event) {
     ios->event_ready=true;
     return true;
 }
-bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
+typedef struct {WiiIosNative* ios;int status;} IosExecution;
+static void execute_request(CPUState* cpu,void* user) {
+    IosExecution* request=user;request->status=execute(request->ios,cpu);
+}
+static bool tick_device(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
     if(ios->launch_pending)return true;
     /* Receive the PPC's reply-retirement notification independently of the
      * request/reply phase. Preserve outgoing Y bits, receive masks and X1. */
@@ -1053,7 +1058,12 @@ bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
         }
     }
     if(ios->phase==1 && cpu->cycles>=ios->ready_at) {
-        const int status=execute(ios,cpu);if(!status)return false;
+        IosExecution request={ios,0};
+        if(!wii_host_execute(cpu,execute_request,&request)) {
+            fprintf(stderr,"native IOS request rejected after a device bus error message=%08x\n",ios->message);
+            ios->result=-4;request.status=1;
+        }
+        const int status=request.status;if(!status)return false;
         /* A busy serialized device retains this request. Its older async
          * completion below must remain deliverable before we retry it. */
         if(status!=IOS_DEFERRED) {
@@ -1131,4 +1141,14 @@ bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
     if(ios->phase!=2 || cpu->cycles<ios->ready_at || ipc->y)return true;
     reply(ios,ipc,cpu,ios->message,ios->command,ios->result);ios->phase=0;
     return true;
+}
+typedef struct {WiiIosNative* ios;WiiIpc* ipc;bool ok;} IosTick;
+static void tick_host(CPUState* cpu,void* user) {
+    IosTick* request=user;request->ok=tick_device(request->ios,request->ipc,cpu);
+}
+bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
+    IosTick request={ios,ipc,false};
+    const bool bus_ok=wii_host_execute(cpu,tick_host,&request);
+    if(!bus_ok)fprintf(stderr,"native IOS device bus error while servicing a reply\n");
+    return bus_ok && request.ok;
 }

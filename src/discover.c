@@ -12,6 +12,7 @@
 #include "wiillr/control.h"
 #include "wiillr/diagnostics.h"
 #include "wiillr/host_session.h"
+#include "wiillr/guest_fault.h"
 #ifdef RECOMP_LAUNCHER
 #include "wiillr/launcher.h"
 #include "wiillr/package.h"
@@ -107,6 +108,36 @@ static bool validate_launch(void* user,WiiTitleLaunch* launch) {
     launch->native_entry=direct;
     return true;
 }
+typedef struct {WiiMachine* machine;u32 cia;bool ok;} GuestStep;
+static void execute_guest(CPUState* cpu,void* user) {
+    GuestStep* step=user;
+#if WIILLR_PPC_STATIC
+    if(wii_native_call(cpu,step->cia)){step->ok=true;return;}
+#endif
+    step->machine->executing_interpreted=true;
+    gcn_interpreter_note_native_miss(cpu);
+#if WIILLR_PPC_STATIC && WIILLR_PPC_QA_STRICT
+    fprintf(stderr,"static PPC miss pc=%08x cycles=%llu lr=%08x ctr=%08x sp=%08x r3=%08x r4=%08x r12=%08x r30=%08x r31=%08x\n",
+        step->cia,(unsigned long long)cpu->cycles,cpu->lr,cpu->ctr,cpu->gpr[1],cpu->gpr[3],cpu->gpr[4],cpu->gpr[12],cpu->gpr[30],cpu->gpr[31]);
+    cpu->halted=true;
+#else
+    step->ok=gcn_interpreter_step(cpu)!=0;
+#endif
+}
+static bool guest_step(CPUState* cpu,WiiMachine* machine,u32 cia) {
+    GuestStep step={machine,cia,false};machine->executing_interpreted=false;
+    if(!wii_guest_execute(cpu,execute_guest,&step)) {
+        if(machine->executing_interpreted)
+            gcn_ring_event(GCN_EV_INTERP_EDGE,cia,cpu->pc,cia);
+#if WIILLR_PPC_STATIC
+        else wii_native_fault_unwind();
+#endif
+        machine->executing_interpreted=false;
+        return true; /* The guest exception handler owns the next instruction. */
+    }
+    machine->executing_interpreted=false;
+    return step.ok;
+}
 static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* profile,
     const char* library,const char* data,const char* cache,const u8* irom,const u8* coef) {
     WiiTitleLaunch launch=m->ios.launch;memset(&m->ios.launch,0,sizeof m->ios.launch);
@@ -115,6 +146,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     const bool direct_entry=launch.native_entry;
     const u64 cycles=cpu->cycles,timebase=cpu->timebase,fields=m->fields;
     const u64 reads=m->mmio_reads,writes=m->mmio_writes,operations=m->ios.operations+1;
+    const u64 faults=m->data_faults,interpreted_faults=m->interpreted_data_faults;
     const u64 gather_writes=m->gx_cpu_gather_writes,gather_bytes=m->gx_cpu_gather_bytes;
     const u64 gather_rejected=m->gx_cpu_gather_rejected;
     const u64 utc=m->ios.kd_utc,utc_cycles=m->ios.kd_utc_cycles;
@@ -151,6 +183,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     wii_host_session_bind(wii_package_standalone(package)?&m->ios:NULL);
 #endif
     m->fields=fields;m->mmio_reads=reads;m->mmio_writes=writes;
+    m->data_faults=faults;m->interpreted_data_faults=interpreted_faults;
     m->gx_cpu_gather_writes=gather_writes;m->gx_cpu_gather_bytes=gather_bytes;
     m->gx_cpu_gather_rejected=gather_rejected;
     m->vi.now_cycles=m->vi.last_cycles=m->vi.ticks_last_line_start=cycles;
@@ -482,7 +515,9 @@ static int run(int argc, char** argv) {
         if(!wii_control_poll(control))continue;
         if(wii_control_quit_requested(control))break;
         if(sync_pending && cpu.cycles>=sync_at && machine.ios.bluetooth) {
-            if(!wii_bluetooth_press_sync(machine.ios.bluetooth)){cpu.halted=true;break;}
+            if(!wii_bluetooth_press_sync(machine.ios.bluetooth)) {
+                fprintf(stderr,"Bluetooth sync request failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
+            }
             fprintf(stderr,"console Sync button cycles=%llu\n",(unsigned long long)cpu.cycles);
             sync_pending=false;
         }
@@ -491,7 +526,9 @@ static int run(int argc, char** argv) {
             input_state=inputs[input_next++].input;input_pending=true;
         }
         if(input_pending && machine.ios.bluetooth) {
-            if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)){cpu.halted=true;break;}
+            if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)) {
+                fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
+            }
             fprintf(stderr,"virtual remote input cycles=%llu buttons=%04x present=%u\n",
                     (unsigned long long)cpu.cycles,input_state.buttons,input_state.present);
             input_pending=false;
@@ -515,15 +552,7 @@ static int run(int argc, char** argv) {
         gcn_cost_thread_boundary(cpu.cycles,read_be32(cpu.ram+0xe4));
 #endif
         cia=cpu.pc;
-        if(!wii_native_call(&cpu,cia)) {
-            gcn_interpreter_note_native_miss(&cpu);
-#if !WIILLR_PPC_QA_STRICT
-            if(!gcn_interpreter_step(&cpu))break;
-#else
-            fprintf(stderr,"static PPC miss pc=%08x cycles=%llu lr=%08x ctr=%08x sp=%08x r3=%08x r4=%08x r12=%08x r30=%08x r31=%08x\n",cia,(unsigned long long)cpu.cycles,cpu.lr,cpu.ctr,cpu.gpr[1],cpu.gpr[3],cpu.gpr[4],cpu.gpr[12],cpu.gpr[30],cpu.gpr[31]);
-            cpu.halted=true;break;
-#endif
-        }
+        if(!guest_step(&cpu,&machine,cia))break;
 #if WIILLR_NATIVE_CHAIN
         steps+=1+wii_native_chained_dispatches();
 #else
@@ -542,8 +571,7 @@ static int run(int argc, char** argv) {
         const unsigned turn_scope=gcn_cost_enter(GCN_COST_GUEST);
         const u64 field_before=machine.fields;
 #endif
-        gcn_interpreter_note_native_miss(&cpu);
-        if (!gcn_interpreter_step(&cpu)) break;
+        if(!guest_step(&cpu,&machine,cpu.pc))break;
         ++steps;
 #endif
 #if GCN_COST_RING_ENABLED
@@ -671,7 +699,9 @@ static int run(int argc, char** argv) {
 #else
     const char* execution="discovery-interpreter";
 #endif
-    const u64 interpreted=gcn_interpreter_instruction_count();
+    const u64 interpreted=gcn_interpreter_instruction_count()+machine.interpreted_data_faults;
+    printf("{\"data_faults\":%llu,\"interpreted_fault_instructions\":%llu}\n",
+        (unsigned long long)machine.data_faults,(unsigned long long)machine.interpreted_data_faults);
     gcn_native_share_report("Wii-PowerPC",gcn_native_retired_instructions,interpreted,0);
     printf("{\"execution\":\"%s\",\"entry\":%u,\"pc\":%u,"
            "\"steps\":%llu,\"interpreter_instructions\":%llu,\"unique_native_misses\":%llu,"

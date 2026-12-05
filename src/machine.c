@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/machine.h"
+#include "wiillr/guest_fault.h"
 #include "debug/cost_ring.h"
 #include "cpu/timing.h"
 #include "memory/memory.h"
@@ -43,7 +44,9 @@ static unsigned mmio_device(u32 physical) {
 #define WII_MMIO_CASE(device)
 #endif
 
-static u64 read_device(CPUState* cpu, u32 address, u8 width) {
+typedef struct {u32 address;u64 value;u8 width;bool mapped;} DeviceAccess;
+static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
+    const u32 address=access->address;const u8 width=access->width;
     WiiMachine* m = cpu->external_user_data;
     ++m->mmio_reads;
     /* The Wii reset-vector memory keeps its full physical address. The
@@ -133,13 +136,11 @@ static u64 read_device(CPUState* cpu, u32 address, u8 width) {
 #if WIILLR_MMIO_INDEXED
     }
 #endif
-    m->unsupported_address = address;
-    fprintf(stderr, "unimplemented read pc=%08x address=%08x width=%u\n", cpu->pc, address, width);
-    cpu->halted = true;
-    return 0;
+    access->mapped=false;return 0;
 }
 
-static void write_device(CPUState* cpu, u32 address, u64 value, u8 width) {
+static void write_mapped(CPUState* cpu,DeviceAccess* access) {
+    const u32 address=access->address;const u64 value=access->value;const u8 width=access->width;
     WiiMachine* m = cpu->external_user_data;
     ++m->mmio_writes;
     u32 physical = address & 0x3fffffffu;
@@ -265,10 +266,46 @@ static void write_device(CPUState* cpu, u32 address, u64 value, u8 width) {
 #if WIILLR_MMIO_INDEXED
     }
 #endif
-    m->unsupported_address = address;
-    fprintf(stderr, "unimplemented write pc=%08x address=%08x width=%u value=%llx\n",
-            cpu->pc, address, width, (unsigned long long)value);
-    cpu->halted = true;
+    access->mapped=false;
+}
+static void mapped_read(CPUState* cpu,void* user) {
+    DeviceAccess* access=user;access->value=read_mapped(cpu,access);
+}
+static void mapped_write(CPUState* cpu,void* user){write_mapped(cpu,user);}
+static u64 read_device(CPUState* cpu,u32 address,u8 width) {
+    WiiMachine* m=cpu->external_user_data;
+    DeviceAccess access={address,0,width,true};
+    if(!wii_host_execute(cpu,mapped_read,&access)) {
+        fprintf(stderr,"device register read failed pc=%08x address=%08x width=%u\n",cpu->pc,address,width);
+        cpu->halted=true;return 0;
+    }
+    if(access.mapped)return access.value;
+    m->unsupported_address=address;
+    if(!wii_guest_active(cpu)) {
+        fprintf(stderr,"unimplemented host/device bus read pc=%08x address=%08x width=%u\n",cpu->pc,address,width);
+        if(!wii_host_bus_error(cpu))cpu->halted=true;
+        return 0;
+    }
+    ++m->data_faults;if(m->executing_interpreted)++m->interpreted_data_faults;
+    wii_guest_data_fault(cpu,address,cpu->pc,false);
+}
+static void write_device(CPUState* cpu,u32 address,u64 value,u8 width) {
+    WiiMachine* m=cpu->external_user_data;
+    DeviceAccess access={address,value,width,true};
+    if(!wii_host_execute(cpu,mapped_write,&access)) {
+        fprintf(stderr,"device register write failed pc=%08x address=%08x width=%u\n",cpu->pc,address,width);
+        cpu->halted=true;return;
+    }
+    if(access.mapped)return;
+    m->unsupported_address=address;
+    if(!wii_guest_active(cpu)) {
+        fprintf(stderr,"unimplemented host/device bus write pc=%08x address=%08x width=%u value=%llx\n",
+            cpu->pc,address,width,(unsigned long long)value);
+        if(!wii_host_bus_error(cpu))cpu->halted=true;
+        return;
+    }
+    ++m->data_faults;if(m->executing_interpreted)++m->interpreted_data_faults;
+    wii_guest_data_fault(cpu,address,cpu->pc,true);
 }
 
 static void vi_interrupt(void* user, int asserted) {
@@ -335,7 +372,10 @@ void wii_machine_init(WiiMachine* m, CPUState* cpu) {
 
 void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
 #if WIILLR_SCHED_DEADLINE
-    if(!wii_machine_service_domains(m,cpu))cpu->halted=true;
+    if(!wii_machine_service_domains(m,cpu)) {
+        fprintf(stderr,"device-domain service failed pc=%08x active=%08x\n",cpu->pc,m->domains.active);
+        cpu->halted=true;
+    }
     ppc_deliver_decrementer(cpu);
     gcn_pi_deliver_external(cpu);
 #else
@@ -361,7 +401,9 @@ void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
     const u32 audio_rate=(m->ai.control&GCN_AI_CR_AIDFR)?32000u:48000u;
     const bool audio_clock=wii_hollywood_audio_clock(&m->hollywood);
     gcn_cost_enter(GCN_COST_DSP);
-    if (!wii_dsp_tick(&m->dsp, (u32)elapsed,audio_clock?(u32)(729000000ull*8/audio_rate):0)) cpu->halted=true;
+    if (!wii_dsp_tick(&m->dsp, (u32)elapsed,audio_clock?(u32)(729000000ull*8/audio_rate):0)) {
+        fprintf(stderr,"DSP service failed pc=%08x\n",cpu->pc);cpu->halted=true;
+    }
     u32 csr=m->dsp.registers.csr;
     gcn_pi_set_interrupt(&m->pi, GCN_PI_INT_DSP,
                          ((csr & 0x80u) && (csr & 0x100u)) || ((csr & 0x20u) && (csr & 0x40u)) ||

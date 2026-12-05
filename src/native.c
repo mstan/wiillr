@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Bind the shared content-verified module to this consumer's original boot. */
 #include "wiillr/native.h"
+#include "wiillr/machine.h"
 #include "cpu/overlay_module.h"
 #include "cpu/overlay_binding.h"
 #include "cpu/native_code.h"
@@ -30,6 +31,7 @@ static DrNativeChain chain;
 static unsigned call_depth;
 static u32 chain_stop;
 static u64 chained_dispatches,last_chained;
+static u64 root_chain_before;
 static bool chain_boundary(const CPUState* cpu,void* user) {
     (void)user;
 #if GCN_COST_RING_ENABLED
@@ -115,20 +117,33 @@ u64 wii_native_chained_dispatches(void) {
 #endif
 }
 bool wii_native_call(CPUState* cpu,u32 address){
+    if(!cpu)return false;
+    WiiMachine* machine=cpu->external_user_data;
+    const bool was_interpreted=machine && machine->executing_interpreted;
+    if(machine)machine->executing_interpreted=false;
 #if WIILLR_NATIVE_CHAIN
     const bool root=call_depth++==0,previous=chain.admitted;
     const u64 before=chained_dispatches;
     u32 page=0;const int slot=binding_slot(address,&page);
     /* Only the root driver admits a pure page. Reentrant native/HLE calls
      * retain their own stop/return contract, even inside an admitted root. */
-    if(root) {chain.cpu=cpu;chain.halted=cpu?&cpu->halted:NULL;last_chained=0;}
+    if(root) {chain.cpu=cpu;chain.halted=cpu?&cpu->halted:NULL;last_chained=0;root_chain_before=before;}
     chain.admitted=root && cpu && bindings_ready && slot>=0 && !hook_pages[page];
     const bool result=gcn_overlay_call(cpu,address);
     chain.admitted=previous;--call_depth;
     if(root) {last_chained=chained_dispatches-before;module.dispatches+=last_chained;}
-    return result;
 #else
-    return gcn_overlay_call(cpu,address);
+    const bool result=gcn_overlay_call(cpu,address);
+#endif
+    if(machine)machine->executing_interpreted=was_interpreted;
+    return result;
+}
+void wii_native_fault_unwind(void) {
+    ++module.dispatches; /* The root invocation executed, including its fault. */
+#if WIILLR_NATIVE_CHAIN
+    chained_dispatches+=chain.depth; /* Entered pages whose return was unwound. */
+    last_chained=chained_dispatches-root_chain_before;module.dispatches+=last_chained;
+    chain.depth=0;chain.admitted=false;call_depth=0;
 #endif
 }
 static int candidate(CPUState* cpu,u32 address){return wii_native_call(cpu,address);}
