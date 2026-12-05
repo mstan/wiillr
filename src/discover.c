@@ -139,6 +139,10 @@ static bool guest_step(CPUState* cpu,WiiMachine* machine,u32 cia) {
     return step.ok;
 }
 static u64 title_native_base,title_interpreted_base;
+static bool bootstrap_check(bool ok,u64 title,const char* check) {
+    if(!ok)fprintf(stderr,"title bootstrap refused: title=%016llx check=%s\n",(unsigned long long)title,check);
+    return ok;
+}
 static void title_share_begin(const WiiMachine* machine) {
     title_native_base=gcn_native_retired_instructions;
     title_interpreted_base=gcn_interpreter_instruction_count()+machine->interpreted_data_faults;
@@ -171,9 +175,9 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     void (*sink)(void*,const u8*,u32)=m->dsp.output_sink;
     void* sink_user=m->dsp.output_user;const u32 rate=m->dsp.output_rate;
     const bool dsp=m->dsp.engine!=NULL;
-    if(gx->api && !gx->api->drain()){wii_es_release_launch(&launch);return false;}
+    if(gx->api && !bootstrap_check(gx->api->drain()!=0,launch.title,"graphics-drain")){wii_es_release_launch(&launch);return false;}
     WiiGxHandoff handoff={0};
-    if(wii_gx_handoff_begin(gx,library,&handoff)<0) {wii_es_release_launch(&launch);return false;}
+    if(!bootstrap_check(wii_gx_handoff_begin(gx,library,&handoff)>=0,launch.title,"retain-window")) {wii_es_release_launch(&launch);return false;}
     GcnllrNativeGxStatus graphics={0};if(gx->api)gx->api->status(&graphics);
     GcnDspEngineStats sound={0};if(dsp)sound=gcn_dsp_engine_stats(m->dsp.engine);
     title_share_report(m,gx);
@@ -185,13 +189,13 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
         (unsigned long long)sound.interpreter_instructions,(unsigned long long)sound.misses,sound.failed);
     /* The old title never receives a success reply: ES_Launch bootstraps PPC.
      * Retire all old GPU ownership before replacing RAM, descriptors or DSP. */
-    wii_gx_stop(gx);if(cpu->halted){wii_gx_handoff_end(&handoff,false);wii_es_release_launch(&launch);return false;}
+    wii_gx_stop(gx);if(!bootstrap_check(!cpu->halted,launch.title,"retire-graphics")){wii_gx_handoff_end(&handoff,false);wii_es_release_launch(&launch);return false;}
     wii_dsp_stop(&m->dsp);product_fs_attach(NULL);
     wii_ios_native_destroy(&m->ios);wii_fs_unmount(m->ios.fs);
     cpu_reset(cpu);cpu->cycles=cycles;cpu->timebase=timebase;cpu->spr[287]=PPC_BROADWAY_PVR;
     u32 entry;
-    bool ok=wii_native_ios_boot_memory(cpu,(u32)launch.ios) &&
-        wii_dol_load(cpu,launch.image,launch.size,&entry);
+    bool ok=bootstrap_check(wii_native_ios_boot_memory(cpu,(u32)launch.ios),launch.title,"native-ios-boot");
+    if(ok)ok=bootstrap_check(wii_dol_load(cpu,launch.image,launch.size,&entry),launch.title,"load-program");
     if(ok && direct_entry)wii_native_program_boot(cpu);
     wii_machine_init(m,cpu);
     m->exi.rtc=rtc;
@@ -206,18 +210,18 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     m->vi.now_cycles=m->vi.last_cycles=m->vi.ticks_last_line_start=cycles;
     m->ios.operations=operations;m->ios.kd_utc=utc;m->ios.kd_utc_cycles=utc_cycles;m->ios.kd_utc_set=utc_set;
     m->ios.validate_launch=validate_launch;m->ios.launch_user=m;
-    m->ios.fs=wii_fs_mount(profile,launch.uid,launch.gid);ok=ok && m->ios.fs;
+    m->ios.fs=wii_fs_mount(profile,launch.uid,launch.gid);ok=ok && bootstrap_check(m->ios.fs!=NULL,launch.title,"mount-title-nand");
     if(ok)product_fs_attach(m->ios.fs);
     if(ok && library) {
-        ok=wii_gx_start(gx,m,cpu,library,data,cache);
+        ok=bootstrap_check(wii_gx_start(gx,m,cpu,library,data,cache),launch.title,"graphics-start");
         /* The setup journal may remain in the environment after review has
          * handed controls to the player. A title change keeps that owner. */
         if(ok)gx->scripted_input=scripted_input;
     }
 #ifdef RECOMP_LAUNCHER
-    if(ok && library)ok=wii_launcher_window(gx);
+    if(ok && library)ok=bootstrap_check(wii_launcher_window(gx),launch.title,"launcher-window");
 #endif
-    if(ok && dsp)ok=wii_dsp_start(&m->dsp,cpu,irom,coef);
+    if(ok && dsp)ok=bootstrap_check(wii_dsp_start(&m->dsp,cpu,irom,coef),launch.title,"sound-start");
     m->dsp.output_sink=sink;m->dsp.output_user=sink_user;m->dsp.output_rate=rate;
 #if WIILLR_PPC_STATIC
     if(ok)wii_native_install();
@@ -229,7 +233,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
             (unsigned long long)handoff.window_identity,(unsigned long long)next_window,
             next_window==handoff.window_identity?"true":"false");
     }
-    if(!wii_gx_handoff_end(&handoff,ok))ok=false;
+    if(!bootstrap_check(wii_gx_handoff_end(&handoff,ok),launch.title,"window-identity"))ok=false;
     printf("{\"native_title_bootstrap\":\"%016llx\",\"ios\":%u,\"cycles\":%llu,\"success\":%s}\n",
         (unsigned long long)launch.title,(u32)launch.ios,(unsigned long long)cycles,ok?"true":"false");
     fflush(stdout);

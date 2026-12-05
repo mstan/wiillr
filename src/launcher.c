@@ -211,6 +211,14 @@ bool wii_launcher_window(WiiGx* gx) {
     for(int i=0;windows && i<count;++i)
         if(!strcmp(SDL_GetWindowTitle(windows[i]),game_caption(gx))){window=windows[i];break;}
     SDL_free(windows);
+    if(!window && applied_window) {
+        window=SDL_GetWindowFromID(applied_window);
+        if(window) {
+            fprintf(stderr,"launcher: check=game-window-caption expected=%s retained=%s reason=retained-window-rebind\n",
+                game_caption(gx),SDL_GetWindowTitle(window));
+            if(!SDL_SetWindowTitle(window,game_caption(gx)))return false;
+        }
+    }
     if(!window)return false;
     if(pointing) {
         int w=0,h=0;
