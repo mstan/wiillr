@@ -5,6 +5,7 @@
 #include "gcnllr/native_share.h"
 #include "wiillr/machine.h"
 #include "wiillr/boot.h"
+#include "wiillr/native_ios.h"
 #include "wiillr/disc.h"
 #include "wiillr/gx.h"
 #include "wiillr/gx_output.h"
@@ -93,8 +94,7 @@ static bool validate_launch(void* user,WiiTitleLaunch* launch) {
     u32 entry;
     bool direct=false;
     const unsigned long long title=(unsigned long long)launch->title;
-    if(!(launch->ios>>32==1 && (launch->ios==0x100000004ull ||
-        launch->ios==0x100000025ull || launch->ios==0x100000050ull))) {
+    if(!wii_native_ios_profile(launch->ios)) {
         if(launch->ios>>32==1)fprintf(stderr,"title launch rejected: unsupported IOS %u for %016llx\n",(u32)launch->ios,title);
         else fprintf(stderr,"title launch rejected: unsupported IOS title %016llx for %016llx\n",(unsigned long long)launch->ios,title);
         return false;
@@ -138,6 +138,21 @@ static bool guest_step(CPUState* cpu,WiiMachine* machine,u32 cia) {
     machine->executing_interpreted=false;
     return step.ok;
 }
+static u64 title_native_base,title_interpreted_base;
+static void title_share_begin(const WiiMachine* machine) {
+    title_native_base=gcn_native_retired_instructions;
+    title_interpreted_base=gcn_interpreter_instruction_count()+machine->interpreted_data_faults;
+}
+static void title_share_report(const WiiMachine* machine,const WiiGx* gx) {
+    const u64 interpreted=gcn_interpreter_instruction_count()+machine->interpreted_data_faults;
+    const GcnDspEngineStats sound=machine->dsp.engine?gcn_dsp_engine_stats(machine->dsp.engine):(GcnDspEngineStats){0};
+    printf("{\"native_share_title\":\"%016llx\"}\n",(unsigned long long)gx->title);
+    gcn_native_share_report("Wii-PowerPC",gcn_native_retired_instructions-title_native_base,
+        interpreted-title_interpreted_base,0);
+    gcn_native_share_report("Wii-ARM-IOS",0,0,WIILLR_IOS_NATIVE);
+    gcn_native_share_report("Wii-sound-DSP",sound.native_instructions,sound.interpreter_instructions,sound.provider==1);
+    title_share_begin(machine);
+}
 static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* profile,
     const char* library,const char* data,const char* cache,const u8* irom,const u8* coef) {
     WiiTitleLaunch launch=m->ios.launch;memset(&m->ios.launch,0,sizeof m->ios.launch);
@@ -161,6 +176,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     if(wii_gx_handoff_begin(gx,library,&handoff)<0) {wii_es_release_launch(&launch);return false;}
     GcnllrNativeGxStatus graphics={0};if(gx->api)gx->api->status(&graphics);
     GcnDspEngineStats sound={0};if(dsp)sound=gcn_dsp_engine_stats(m->dsp.engine);
+    title_share_report(m,gx);
     printf("{\"native_title_retire\":1,\"cycles\":%llu,\"gx_fifo_bytes\":%llu,"
            "\"gx_cpu_gather_writes\":%llu,\"gx_cpu_gather_rejected\":%llu,\"gx_failed\":%u,"
            "\"dsp_interpreter\":%llu,\"dsp_misses\":%llu,\"dsp_failed\":%u}\n",
@@ -217,6 +233,7 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     printf("{\"native_title_bootstrap\":\"%016llx\",\"ios\":%u,\"cycles\":%llu,\"success\":%s}\n",
         (unsigned long long)launch.title,(u32)launch.ios,(unsigned long long)cycles,ok?"true":"false");
     fflush(stdout);
+    title_share_begin(m);
     wii_es_release_launch(&launch);return ok;
 }
 #ifdef RECOMP_LAUNCHER
@@ -237,6 +254,7 @@ static bool package_request(int argc,char** argv) {
 }
 #endif
 static int run(int argc, char** argv) {
+    wii_es_native_presence_begin();
     bool launcher=false,launcher_force=false,launcher_check=false,menu_launcher=false;
 #ifdef RECOMP_LAUNCHER
     if(package_request(argc,argv)) {
@@ -510,6 +528,7 @@ static int run(int argc, char** argv) {
     wii_diagnostics_begin("development");
     #endif
     WiiControl* control=wii_control_start(&cpu,&machine,&gx,&input_state,&input_pending,native_module);
+    title_share_begin(&machine);
 #if WIILLR_DEVELOPMENT
     if(getenv("WIILLR_CONTROL_PORT") && !control){wii_dsp_stop(&machine.dsp);wii_gx_stop(&gx);wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;}
 #endif
@@ -631,7 +650,7 @@ static int run(int argc, char** argv) {
     int saved = !dump_requested || (wii_gx_output_prepare(&gx,0,cpu.ram_size) && dump(argv[3], cpu.ram, cpu.ram_size));
     wii_control_stop(control);
     wii_diagnostics_end();
-    gcn_native_share_report("Wii-ARM-IOS",0,0,WIILLR_IOS_NATIVE);
+    title_share_report(&machine,&gx);
     printf("{\"ios_provider\":\"%s\",\"native_operations\":%llu,\"ARM_interpreter_instructions\":0,\"stm_event_waiting\":%s}\n",
            WIILLR_IOS_NATIVE ? "native-development":"none",(unsigned long long)machine.ios.operations,
            machine.ios.event_waiting ? "true":"false");
@@ -671,7 +690,6 @@ static int run(int argc, char** argv) {
     gcn_host_audio_stop();
     if (machine.dsp.engine) {
         GcnDspEngineStats stats=gcn_dsp_engine_stats(machine.dsp.engine);
-        gcn_native_share_report("Wii-sound-DSP",stats.native_instructions,stats.interpreter_instructions,stats.provider==1);
         printf("{\"dsp_provider\":%u,\"native\":%llu,\"interpreter\":%llu,\"misses\":%llu,\"failed\":%u}\n",
                stats.provider,(unsigned long long)stats.native_instructions,
                (unsigned long long)stats.interpreter_instructions,(unsigned long long)stats.misses,stats.failed);
@@ -713,9 +731,9 @@ static int run(int argc, char** argv) {
     const char* execution="discovery-interpreter";
 #endif
     const u64 interpreted=gcn_interpreter_instruction_count()+machine.interpreted_data_faults;
+    wii_es_native_presence_summary();
     printf("{\"data_faults\":%llu,\"interpreted_fault_instructions\":%llu}\n",
         (unsigned long long)machine.data_faults,(unsigned long long)machine.interpreted_data_faults);
-    gcn_native_share_report("Wii-PowerPC",gcn_native_retired_instructions,interpreted,0);
     printf("{\"execution\":\"%s\",\"entry\":%u,\"pc\":%u,"
            "\"steps\":%llu,\"interpreter_instructions\":%llu,\"unique_native_misses\":%llu,"
            "\"cycles\":%llu,\"halted\":%s,\"stop_reached\":%s,\"mem1_saved\":%s}\n",

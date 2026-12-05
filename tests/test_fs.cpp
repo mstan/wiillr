@@ -239,6 +239,7 @@ int main(int argc,char** argv) {
     mem_write32_cia(&cpu,message+12,op,0);mem_write32_cia(&cpu,message+16,inputs,0);
     mem_write32_cia(&cpu,message+20,outputs,0);mem_write32_cia(&cpu,message+24,0x1000,0);
   };
+#if WIILLR_IOS_NATIVE
   // Native IOS presence is an ES metadata answer, never an installed file.
   const auto presence_count=[&](uint32_t high,uint32_t low,uint32_t op) {
     mem_write32_cia(&cpu,0x1100,high,0);mem_write32_cia(&cpu,0x1104,low,0);
@@ -291,6 +292,7 @@ int main(int argc,char** argv) {
   std::memcpy(cpu.mem2+0x400,ios_view.data(),ios_view.size());es_request(8,2,0);
   CHECK(exchange() && int32_t(mem_read32_cia(&cpu,message+4,0))==-1017 && !ios.launch_pending);
   ios.validate_launch=nullptr;
+#endif
   ios.descriptors[2]=10;
   // Original NCDLockWirelessDriver closes its IPC descriptor immediately;
   // Unlock opens a different descriptor and supplies the opaque handle.
