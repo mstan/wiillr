@@ -125,6 +125,84 @@ class NoticeCatalog(unittest.TestCase):
         with self.assertRaisesRegex(notices.NoticeError,'staged image'):
             self.collect()
 
+    @staticmethod
+    def pe(linker, *contents):
+        """Minimal PE image: DOS stub, PE signature, COFF header, optional-header start."""
+        dos = b'MZ' + bytes(58) + (64).to_bytes(4,'little')
+        return dos + b'PE\0\0' + bytes(20) + b'\x0b\x02' + bytes([linker,45]) + bytes(32) + b''.join(contents)
+
+    def use_real_catalog(self):
+        real = Path(__file__).parents[1]/'LICENSES/third-party'
+        catalog = json.loads((real/'SOURCES.json').read_bytes())
+        for name in catalog['notice_sha256']:
+            self.write(self.engine/'LICENSES/third-party'/name,(real/name).read_bytes())
+        self.write(self.engine/'LICENSES/third-party/SOURCES.json',(real/'SOURCES.json').read_bytes())
+        return real, catalog
+
+    def test_mingw_closure_requires_the_mingw_w64_runtime_notice(self):
+        real, catalog = self.use_real_catalog()
+        crt = b'Mingw-w64 runtime failure:\n', b'GCC: (Rev1, Built by MSYS2 project) 15.2.0'
+        self.write(self.stage/'Game.exe',self.pe(2,*crt))
+        self.write(self.stage/'zlib1.dll',self.pe(2,*crt))
+        self.write(self.stage/'SDL3.dll',self.pe(14,b'MSVC-linked fixture'))
+        receipt = self.collect()
+        by_path = {a['path']:a['components'] for a in receipt['artifacts']}
+        self.assertIn('MinGW-w64-runtime',receipt['dependencies'])
+        self.assertIn('MinGW-w64-runtime',by_path['Game.exe'])
+        self.assertIn('gcc-runtime',by_path['Game.exe'])
+        self.assertEqual(by_path['zlib1.dll'],['zlib','MinGW-w64-runtime','gcc-runtime'])
+        self.assertEqual(by_path['SDL3.dll'],['SDL3'])
+        entry = catalog['MinGW-w64-runtime']
+        self.assertEqual(entry['commit'],'40ab95d18df4cce9c283bf2de275dd32b6ef0e6b')
+        staged = self.stage/'LICENSES/MinGW-w64-runtime'
+        for name in entry['files']:
+            target = staged/(Path(name).name if Path(name).suffix == '.txt' else Path(name).name + '.txt')
+            self.assertEqual(target.read_bytes(),(real/name).read_bytes())
+            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(),catalog['notice_sha256'][name])
+        runtime = (staged/'COPYING.MinGW-w64-runtime.txt').read_bytes()
+        self.assertTrue(runtime.startswith(b'MinGW-w64 runtime licensing'))
+        self.assertIn(b'Redistributions in binary form must reproduce',runtime)
+        notices.verify(self.stage,receipt)
+
+    def test_mingw_binary_without_runtime_notice_fails_before_staging(self):
+        self.write(self.stage/'Game.exe',self.pe(2,b'Mingw-w64 runtime failure:\n'))
+        with self.assertRaisesRegex(notices.NoticeError,'Missing notice entry: MinGW-w64-runtime'):
+            self.collect()
+        self.assertFalse((self.stage/'LICENSES').exists())
+        real, catalog = self.use_real_catalog()
+        (self.engine/'LICENSES/third-party/mingw-w64-crt/COPYING.MinGW-w64-runtime.txt').write_bytes(b'changed')
+        with self.assertRaisesRegex(notices.NoticeError,'COPYING.MinGW-w64-runtime.txt'):
+            self.collect()
+        self.assertFalse((self.stage/'LICENSES').exists())
+
+    def test_gnu_linked_binary_without_known_runtime_is_rejected(self):
+        self.use_real_catalog()
+        self.write(self.stage/'Game.exe',self.pe(2,b'GCC: (unrecognised runtime)'))
+        with self.assertRaisesRegex(notices.NoticeError,'without a recognised MinGW-w64 runtime: Game.exe'):
+            self.collect()
+        self.assertFalse((self.stage/'LICENSES').exists())
+
+    def test_statically_linked_libstdcxx_and_winpthreads_are_noticed(self):
+        self.use_real_catalog()
+        self.write(self.stage/'Game.exe',self.pe(2,b'Mingw-w64 runtime failure:\n',
+            b"terminate called after throwing an instance of '",
+            b'Error cleaning up spin_keys for thread %lu.\n'))
+        receipt = self.collect()
+        by_path = {a['path']:a['components'] for a in receipt['artifacts']}
+        for component in ('MinGW-w64-runtime','gcc-runtime','winpthreads'):
+            self.assertIn(component,receipt['dependencies'])
+            self.assertIn(component,by_path['Game.exe'])
+        self.assertTrue((self.stage/'LICENSES/winpthreads/COPYING.txt').is_file())
+        self.assertTrue((self.stage/'LICENSES/gcc-runtime/COPYING.RUNTIME.txt').is_file())
+        notices.verify(self.stage,receipt)
+
+    def test_runtime_marker_across_a_read_boundary_is_found(self):
+        marker = b'Mingw-w64 runtime failure:'
+        image = self.pe(2)
+        image += bytes(4*1024*1024 - len(image) - 10) + marker
+        self.write(self.stage/'Game.exe',image)
+        self.assertEqual(notices.static_runtimes(self.stage/'Game.exe','Game.exe'),{'MinGW-w64-runtime'})
+
 
 if __name__ == '__main__':
     unittest.main()
