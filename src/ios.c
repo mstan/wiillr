@@ -150,6 +150,27 @@ static u8* ios_memory(CPUState* cpu,u32 address,u32* available) {
     return gcn_mem_resolve(cpu,address,available);
 }
 
+static void report_es_refusal(WiiIosNative* ios,CPUState* cpu) {
+    u32 available;
+    const u8* request=ios_memory(cpu,ios->message,&available);
+    if(!request || available<32 || read_be32(request)!=7 || ios->result>=0)return;
+    const u32 fd=read_be32(request+8);
+    if(fd>=24 || ios->descriptors[fd]!=6)return;
+    const u32 operation=read_be32(request+12),inputs=read_be32(request+16),outputs=read_be32(request+20);
+    u64 title=0;u32 first=0,second=0,last=0;
+    const u8* vectors=ios_memory(cpu,read_be32(request+24),&available);
+    if(inputs<=8 && outputs<=8 && vectors && available>=(inputs+outputs)*8 && inputs+outputs) {
+        first=read_be32(vectors+4);last=read_be32(vectors+(inputs+outputs-1)*8+4);
+        if(inputs+outputs>1)second=read_be32(vectors+12);
+        if(inputs && first>=8 && (operation==8 || (operation>=0x10 && operation<=0x15) || operation==0x21 || operation==0x24)) {
+            const u8* id=ios_memory(cpu,read_be32(vectors),&available);
+            if(id && available>=8)title=(u64)read_be32(id)<<32|read_be32(id+4);
+        }
+    }
+    fprintf(stderr,"ES request refused: check=ioctlv-contract operation=%02x title=%016llx result=%d inputs=%u outputs=%u first_size=%u second_size=%u last_size=%u\n",
+        operation,(unsigned long long)title,ios->result,inputs,outputs,first,second,last);
+}
+
 void wii_ios_native_init(WiiIosNative* ios) {
     if(host_session_owner==ios)wii_host_session_bind(NULL);
     if(home_menu_mod_owner==ios)wii_home_menu_mod_bind(NULL,false);
@@ -1072,7 +1093,9 @@ static bool tick_device(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
             fprintf(stderr,"native IOS request rejected after a device bus error message=%08x\n",ios->message);
             ios->result=-4;request.status=1;
         }
-        const int status=request.status;if(!status)return false;
+        const int status=request.status;
+        if(status && status!=IOS_DEFERRED)report_es_refusal(ios,cpu);
+        if(!status)return false;
         /* A busy serialized device retains this request. Its older async
          * completion below must remain deliverable before we retry it. */
         if(status!=IOS_DEFERRED) {
