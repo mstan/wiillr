@@ -241,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--product", default="wiillr", help="Build preset (default: developer tools)")
     parser.add_argument("--version", type=release_version, help="Package label (default: consumer version)")
     parser.add_argument("--build-dir", type=Path, help="Working files (default: build/PRODUCT/HOST-ARCH)")
-    parser.add_argument("--cache-dir", type=Path, help="Shared immutable sources and GPU build cache")
+    parser.add_argument("--cache-dir", type=Path, help="Shared source, GPU and compiler cache")
     parser.add_argument("--output-dir", type=Path, help="Archives (default: dist)")
     parser.add_argument("--inputs", "--inputs-dir", dest="inputs_dir", type=Path, help="Verified build-input directory or ZIP; not runtime NAND/game data")
     parser.add_argument("--inputs-sha256", help="Expected SHA-256 for a different trusted build-input ZIP")
@@ -267,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     build = (args.build_dir or ROOT / "build" / args.product / (host_name() + "-" + arch)).resolve()
     args.output_dir = (args.output_dir or ROOT / "dist").resolve()
     cache=(args.cache_dir or ROOT/'build/.wiillr-cache').resolve()
+    os.environ.setdefault('CCACHE_DIR',str(cache/'compiler'))
     print(f"Product: {args.product}\nPackage version: {args.version}\nBuild directory: {build}\nOutput directory: {args.output_dir}", flush=True)
     game = args.product != "wiillr"
     if args.source:

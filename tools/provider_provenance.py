@@ -18,9 +18,27 @@ PROVIDERS = {
     "bluewake": "WIILLR_DSP_HOST_SOURCE",
 }
 
+def verify_recorded_gitlinks(root: Path, specification: dict) -> None:
+    """Check engine declarations; explicit overrides have their own identity."""
+    names = ("gc-wii-core", "powerpc-recomp-core", "arm-recomp-core", "recomp-ui")
+    paths = ["external/" + name for name in names]
+    records = subprocess.check_output(
+        ["git", "-C", str(root), "ls-tree", "HEAD", "--", *paths], text=True)
+    pins = {}
+    for line in records.splitlines():
+        fields, path = line.split("\t", 1)
+        mode, kind, revision = fields.split()
+        if mode == "160000" and kind == "commit":
+            pins[path] = revision
+    for name, path in zip(names, paths):
+        if pins.get(path) != specification["providers"][name]["revision"]:
+            raise ValueError("Recorded provider revision differs from engine gitlink: " + name)
+
+
 def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str]) -> dict:
     overrides = dict(item.split("=", 1) for item in definitions)
     specification = json.loads((root / "tools/build-inputs.json").read_text())
+    verify_recorded_gitlinks(root, specification)
     manifest = json.loads((inputs / "inputs.json").read_text()) if inputs else {}
     result = {}
     for name, variable in PROVIDERS.items():

@@ -1,5 +1,28 @@
 cmake_minimum_required(VERSION 3.25)
 project(wiillr VERSION 0.1.2 LANGUAGES C CXX)
+# Child-project launchers do not apply to the generated catalog or Wii targets.
+# Detect ccache for fresh trees; changing an existing tree's commands would
+# invalidate every object merely to enable caching. Preserve explicit choices.
+if(NOT DEFINED CMAKE_C_COMPILER_LAUNCHER OR NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER)
+  set(_wii_compiler_launcher "")
+  if(NOT EXISTS "${CMAKE_BINARY_DIR}/CMakeFiles/TargetDirectories.txt")
+    find_program(WIILLR_CCACHE_PROGRAM ccache)
+    if(WIILLR_CCACHE_PROGRAM AND NOT "$ENV{CCACHE_DIR}" STREQUAL "")
+      file(TO_CMAKE_PATH "$ENV{CCACHE_DIR}" _wii_ccache_dir)
+      get_filename_component(_wii_ccache_dir "${_wii_ccache_dir}" ABSOLUTE BASE_DIR "${CMAKE_BINARY_DIR}")
+      set(_wii_compiler_launcher "${CMAKE_COMMAND};-E;env;CCACHE_DIR=${_wii_ccache_dir};${WIILLR_CCACHE_PROGRAM}")
+      message(STATUS "Wii compiler cache: ${WIILLR_CCACHE_PROGRAM} (${_wii_ccache_dir})")
+    endif()
+  endif()
+  foreach(language C CXX)
+    if(NOT DEFINED CMAKE_${language}_COMPILER_LAUNCHER)
+      set(CMAKE_${language}_COMPILER_LAUNCHER "${_wii_compiler_launcher}" CACHE STRING "Wii compiler launcher")
+    endif()
+  endforeach()
+endif()
+# The shared launcher owns caching for the tool too. Its independent automatic
+# selection would bypass explicit empty launchers and the fixed cache folder.
+set(DOLRECOMP_USE_CCACHE OFF)
 if(WIILLR_RELEASE_PRODUCT)
   include(cmake/CompilerRuntime.cmake)
 endif()
