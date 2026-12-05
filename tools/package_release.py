@@ -167,8 +167,11 @@ def main(argv=None):
             exe = copy_file(args.native_exe, runtime / name)
             gx = copy_file(args.gx_library, resources / args.gx_library.name)
             assets = path(products.get("assets", "bin/assets")); copy_tree(assets, resources / "assets")
-            payload = product["package"]
-            require(set(payload) in ({"Nand", "Boot", "Uid", "Gid", "Ios"}, {"Import", "Boot", "Uid", "Gid", "Ios"}), "Invalid consumer package fields")
+            payload = dict(product["package"])
+            require(set(payload)-{"DisableHomeMenu"} in ({"Nand", "Boot", "Uid", "Gid", "Ios"}, {"Import", "Boot", "Uid", "Gid", "Ios"}), "Invalid consumer package fields")
+            menu = "Nand" in payload and str(payload["Boot"]).startswith("title/00000001/00000002/")
+            payload.setdefault("DisableHomeMenu", 0 if menu else 1)
+            require(type(payload["DisableHomeMenu"]) is int and payload["DisableHomeMenu"] in (0, 1), "DisableHomeMenu must be 0 or 1")
             require(all("\n" not in str(v) and "\r" not in str(v) for v in payload.values()), "Invalid consumer package value")
             config = f"[Game]\nName={title}\n" + "".join(f"{k}={v}\n" for k,v in payload.items()) + f"Graphics={gx.name}\nDspRom=hle\nDspCoef=hle\n"
             (resources / "game.ini").write_text(config, encoding="utf-8")

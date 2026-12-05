@@ -2,6 +2,7 @@
 #include <diagnostics_server.h>
 extern "C" {
 #include "wiillr/control.h"
+#include "wiillr/host_session.h"
 #if WIILLR_LAUNCHER_WINDOW
 #include "wiillr/launcher.h"
 #endif
@@ -196,6 +197,7 @@ struct WiiControl {
         }
       }
       if(!machine->ios.bluetooth)throw std::runtime_error("Bluetooth unavailable");
+      wii_home_menu_mod_filter(&machine->ios,&value);
       if(value.present && !wii_bluetooth_pair_remote(machine->ios.bluetooth,u32(index)))throw std::runtime_error("Remote pairing failed");
       if(!wii_bluetooth_set_input_indexed(machine->ios.bluetooth,u32(index),&value))throw std::runtime_error("Remote input failed");
       if(index)remote_inputs[index-1]=value;else {*input=value;*input_pending=false;}
