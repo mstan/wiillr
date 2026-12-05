@@ -4,6 +4,7 @@ extern "C" {
 #include "wiillr/ios.h"
 }
 #include <array>
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
