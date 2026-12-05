@@ -28,7 +28,7 @@
 namespace fs=std::filesystem;
 struct WiiPackage {
     std::string boot,nand,rom,coef,graphics,data,cache,log,uid,gid,ios,user;
-    bool standalone{},menu{},ready{};
+    bool standalone{},menu{},ready{},disable_home_menu{};
     WiiPackageValidate validate{};
 #ifdef _WIN32
     HANDLE menu_lock=INVALID_HANDLE_VALUE;
@@ -91,7 +91,8 @@ std::map<std::string,std::string> read_config(const fs::path& path) {
     need(result.contains("Nand")!=result.contains("Import"),"Select installed data or WAD import in game.ini");
     if(result.contains("Import"))need(result.at("Import")=="wad","Unsupported game import format");
     if(result.contains("Name"))need(result.at("Name").size()<=128 && result.at("Name").find_first_of("\r\n/\\")==std::string::npos,"Invalid package name");
-    need(result.size()==8+(result.contains("Name")?1:0),"Unknown package launch setting");return result;
+    if(result.contains("DisableHomeMenu"))need(result.at("DisableHomeMenu")=="0" || result.at("DisableHomeMenu")=="1","Invalid HOME menu mod setting");
+    need(result.size()==8+(result.contains("Name")?1:0)+(result.contains("DisableHomeMenu")?1:0),"Unknown package launch setting");return result;
 }
 fs::path relative(const std::string& text) {
     fs::path path=fs::u8path(text);need(!path.empty() && !path.has_root_path(),"Package paths must be relative");
@@ -303,6 +304,7 @@ extern "C" WiiPackage* wii_package_open(const char* base_text,const char* user_t
         const auto base=fs::canonical(fs::u8path(base_text));const auto config=read_config(base/"game.ini");
         auto package=std::make_unique<WiiPackage>();
         package->menu=config.contains("Nand") && config.at("Boot").starts_with("title/00000001/00000002/");
+        package->disable_home_menu=config.contains("DisableHomeMenu")?config.at("DisableHomeMenu")=="1":!package->menu;
         const auto uid=number(config.at("Uid"),0xffffffffu),gid=number(config.at("Gid"),0xffffu);
         package->uid=std::to_string(uid);package->gid=std::to_string(gid);
         const auto ios=number(config.at("Ios"),255);
@@ -413,6 +415,7 @@ extern "C" bool wii_package_import_system(WiiPackage* p,const char* source,const
 }
 extern "C" const char* wii_package_log(WiiPackage* p){return p->log.c_str();}
 extern "C" bool wii_package_standalone(WiiPackage* p){return p && p->standalone;}
+extern "C" bool wii_package_home_menu_disabled(const WiiPackage* p){return p && p->disable_home_menu;}
 extern "C" bool wii_package_menu(WiiPackage* p){return p && p->menu;}
 extern "C" bool wii_package_system_kind(const char* base) {
     if(base && *base)try {

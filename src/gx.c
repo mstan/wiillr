@@ -3,6 +3,7 @@
 #include "wiillr/pointer.h"
 #include "wiillr/remote_input.h"
 #include "wiillr/fs.h"
+#include "wiillr/host_session.h"
 #include "wiillr/gx_output.h"
 #include "wiillr/keyboard.h"
 #include "memory/memory.h"
@@ -120,6 +121,7 @@ static bool poll_players(WiiGx* g,GcnllrNativeGxStatus* status,bool native_keybo
             }
             next.pairing=!next.nunchuk.attached && (pads[index].buttons&0x20)!=0;
         } else {next.pointing=false;if(!index)g->mouse_active=false;}
+        wii_home_menu_mod_filter(&g->machine->ios,&next);
         if(g->machine->ios.bluetooth) {
             if(present && (!*sent || !prior->present) && !wii_bluetooth_pair_remote(g->machine->ios.bluetooth,index))return false;
             if(!*sent || next.buttons!=prior->buttons || next.pointer_x!=prior->pointer_x ||
@@ -329,6 +331,7 @@ bool wii_gx_tick(WiiGx* g) {
         if(status.pointer.valid && (status.pointer.buttons&2))next.buttons|=0x400;
         if(status.pointer.valid && (status.pointer.buttons&4))next.buttons|=0x8000;
         next.pairing=!next.nunchuk.attached && (pad.buttons&0x20)!=0;
+        wii_home_menu_mod_filter(&g->machine->ios,&next);
         const bool sync=next.pairing && !g->input.pairing;
         if(g->machine->ios.bluetooth && (!g->input_sent || next.buttons!=g->input.buttons || next.pairing!=g->input.pairing ||
            next.pointer_x!=g->input.pointer_x || next.pointer_y!=g->input.pointer_y ||

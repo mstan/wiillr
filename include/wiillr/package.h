@@ -32,6 +32,9 @@ void wii_package_close(WiiPackage*);
 void wii_package_arguments(WiiPackage*,const char* executable,const char* action,int* argc,char*** argv);
 const char* wii_package_log(WiiPackage*);
 bool wii_package_standalone(WiiPackage*);
+/* Hidden, default-on for game packages, default-off for the Wii Menu title.
+ * A consumer may override this with package.DisableHomeMenu (0 or 1). */
+bool wii_package_home_menu_disabled(const WiiPackage*);
 #ifdef __cplusplus
 }
 #endif
