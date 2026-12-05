@@ -15,9 +15,19 @@ struct DataFault {CPUState* cpu;};
 thread_local CPUState* active_cpu;
 struct Invocation {
     CPUState* previous=active_cpu;
-    unsigned cost=gcn_cost_enter(GCN_COST_DISPATCH);
+    unsigned cost=gcn_cost_enter(GCN_COST_GUEST);
     explicit Invocation(CPUState* cpu){active_cpu=cpu;}
     ~Invocation(){gcn_cost_leave(cost);active_cpu=previous;}
+};
+struct HostInvocation;
+thread_local HostInvocation* active_host;
+struct HostInvocation {
+    CPUState* cpu;
+    CPUState* previous_cpu=active_cpu;
+    HostInvocation* previous=active_host;
+    bool failed=false;
+    explicit HostInvocation(CPUState* value):cpu(value){active_cpu=nullptr;active_host=this;}
+    ~HostInvocation(){active_host=previous;active_cpu=previous_cpu;}
 };
 const u8* instruction(CPUState* cpu,u32 address) {
     u32 available=0;const auto* bytes=gcn_mem_resolve(cpu,address,&available);
@@ -36,6 +46,13 @@ extern "C" bool wii_guest_execute(CPUState* cpu,WiiGuestCode code,void* user) {
     catch(const DataFault& fault){if(fault.cpu!=cpu)throw;return false;}
 }
 extern "C" bool wii_guest_active(const CPUState* cpu){return active_cpu==cpu;}
+extern "C" bool wii_host_execute(CPUState* cpu,WiiGuestCode code,void* user) {
+    HostInvocation scope(cpu);code(cpu,user);return !scope.failed;
+}
+extern "C" bool wii_host_bus_error(CPUState* cpu) {
+    if(!active_host || active_host->cpu!=cpu)return false;
+    active_host->failed=true;return true;
+}
 extern "C" [[noreturn]] void wii_guest_data_fault(CPUState* cpu,u32 address,u32 cia,bool write) {
     /* The ordinary native helpers publish the instruction's start cycles at
      * the bus boundary. The interpreter also charges only after completion. */

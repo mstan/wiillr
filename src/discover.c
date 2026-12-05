@@ -515,7 +515,9 @@ static int run(int argc, char** argv) {
         if(!wii_control_poll(control))continue;
         if(wii_control_quit_requested(control))break;
         if(sync_pending && cpu.cycles>=sync_at && machine.ios.bluetooth) {
-            if(!wii_bluetooth_press_sync(machine.ios.bluetooth)){cpu.halted=true;break;}
+            if(!wii_bluetooth_press_sync(machine.ios.bluetooth)) {
+                fprintf(stderr,"Bluetooth sync request failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
+            }
             fprintf(stderr,"console Sync button cycles=%llu\n",(unsigned long long)cpu.cycles);
             sync_pending=false;
         }
@@ -524,7 +526,9 @@ static int run(int argc, char** argv) {
             input_state=inputs[input_next++].input;input_pending=true;
         }
         if(input_pending && machine.ios.bluetooth) {
-            if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)){cpu.halted=true;break;}
+            if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)) {
+                fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
+            }
             fprintf(stderr,"virtual remote input cycles=%llu buttons=%04x present=%u\n",
                     (unsigned long long)cpu.cycles,input_state.buttons,input_state.present);
             input_pending=false;

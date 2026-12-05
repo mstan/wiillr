@@ -141,6 +141,7 @@ bool wii_native_call(CPUState* cpu,u32 address){
 void wii_native_fault_unwind(void) {
     ++module.dispatches; /* The root invocation executed, including its fault. */
 #if WIILLR_NATIVE_CHAIN
+    chained_dispatches+=chain.depth; /* Entered pages whose return was unwound. */
     last_chained=chained_dispatches-root_chain_before;module.dispatches+=last_chained;
     chain.depth=0;chain.admitted=false;call_depth=0;
 #endif

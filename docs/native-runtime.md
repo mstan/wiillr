@@ -380,22 +380,43 @@ Unmapped PPC data reads and writes raise a precise guest DSI. The failed load
 does not supply a value, update-form instructions retain their original base
 register, and later instructions do not run before the handler. A guest handler
 can return with `rfi` and resume eligible compiled code. A missing handler stops
-with a diagnostic. Non-CPU bus writes outside guest execution retain their
-failed-operation path.
+with a diagnostic. Device register handlers and scheduled device work suspend
+CPU-access attribution. Their failed bus operations return to the innermost
+host operation without throwing through C device/domain callbacks. DI INQUIRY
+rejects an invalid DMA destination with DEINT; IOS rejects a failed request with
+its existing -4 error result and completes the normal request/ACK transition.
+An unhandled host/device bus error stops loudly. Out-of-scope reads and writes
+also stop with a diagnostic instead of throwing an uncaught guest fault.
+
+Instruction fetch and speculative cache-loop lookahead do not use the data
+bus. An unbacked or unaligned executed fetch retains a loud-stop floor, not
+an ISI implementation; unavailable lookahead simply declines batching. Faults
+charge the full faulting instruction cost. The guest invocation restores its
+prior cost scope on unwind and attributes interpreted execution to GUEST.
 
 The Wii guest invocation boundary uses C++ exception propagation through C
 generated/interpreter frames, with `-fexceptions` on GCC/Clang and `/EHa` for
 MSVC C++ frames. These options belong to the Wii targets; changing them requires
 recompiling existing native objects. C++ service destructors run during a fault.
 Both schedulers require generated cycle publication at memory-helper calls.
+Consequently, lockstep static-catalog builds publish a more current cycle count
+at MMIO than the earlier implementation; the ordering remains deterministic.
 The exit report counts faulting interpreter attempts separately and includes
 them in the interpreted instruction total. Development rings record the DSI;
 player builds keep rings and control listeners disabled.
 
 The optional `test_wii_guest_fault` target compiles an original synthetic DOL
 with the selected page compiler. It checks generated and interpreted loads and
-stores, update-register precision, handler return to compiled code, host cleanup,
-and missing-handler failure. It is excluded from the default build.
+stores, update-register and SRR1/MSR precision, handler return to compiled code,
+nested host/guest cleanup, device-domain retirement after a rejected operation,
+DI DMA errors, a real invalid IOS reply under deadline scheduling, out-of-scope
+reads, nonfaulting fetch/lookahead, and missing-handler failure. It is excluded
+from the default build.
+
+The optional external-control RID facility is separate from this data-bus path.
+Wii installs no `external_read32`/`external_write32` provider, so EAR-enabled
+`eciwx` retains the shared runtime's existing zero-return floor. This change
+does not implement that facility or establish that it is unreachable.
 
 Supply firmware, NAND, keys and title content locally. `private/` is excluded
 from Git. Original assets and native saves must remain unmodified; runtime NAND
