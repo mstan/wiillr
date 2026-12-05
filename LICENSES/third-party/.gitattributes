@@ -1,0 +1,2 @@
+# Preserve the notice bytes recorded in SOURCES.json on every checkout.
+** -text
