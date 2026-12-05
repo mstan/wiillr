@@ -43,6 +43,21 @@ FONT_SETS = {
 }
 UI_IMAGES = {'brand_mark.tga', 'verdict_bad.tga', 'verdict_none.tga',
              'verdict_ok.tga', 'verdict_warn.tga'}
+# Runtime code a Windows GNU toolchain links into a program rather than ships as
+# a DLL. Each marker is a literal from that runtime's own source, so a hit is
+# positive evidence; DLL copies are covered through LIBRARIES and the closure.
+STATIC_RUNTIMES = (
+    # mingw-w64-crt/crt/pseudo-reloc.c, reached from the crtexe.c and crtdll.c
+    # startup code that every MinGW-w64 program and DLL links.
+    ('MinGW-w64-runtime', b'Mingw-w64 runtime failure:'),
+    # libstdc++-v3/libsupc++/vterminate.cc (-static-libstdc++ or -static).
+    ('gcc-runtime', b"terminate called after throwing an instance of '"),
+    # mingw-w64-libraries/winpthreads/src/thread.c (-static).
+    ('winpthreads', b'Error cleaning up spin_keys for thread'),
+)
+# GCC's .ident in .rdata$zzz. A GCC-driven MinGW link always adds libgcc.a.
+GCC_IDENT = b'GCC: ('
+GNU_LD_MAJOR = 2  # GNU ld writes the binutils version as the PE linker version
 IMAGE_SUFFIXES = {'.png', '.tga', '.jpg', '.jpeg', '.gif', '.svg', '.bmp', '.webp'}
 TEXT_SUFFIXES = {'.md', '.txt', '.json', '.ini', '.cfg', '.csv', '.tsv', '.py', '.sh',
                  '.cmd', '.bat', '.xml', '.plist', '.rml', '.rcss', '.css', '.html', '._pth'}
@@ -80,6 +95,41 @@ def file_kind(path: Path) -> str:
 
 def same_file(staged: Path, original: Path) -> bool:
     return original.is_file() and digest(staged) == digest(original)
+
+
+def pe_linker_major(path: Path) -> int | None:
+    """MajorLinkerVersion of a PE image, or None for anything else."""
+    with path.open('rb') as stream:
+        dos = stream.read(64)
+        if len(dos) < 64 or not dos.startswith(b'MZ'):
+            return None
+        stream.seek(int.from_bytes(dos[0x3c:0x40], 'little'))
+        header = stream.read(27)  # PE signature, COFF header, optional-header magic and linker version
+    return header[26] if len(header) == 27 and header.startswith(b'PE\0\0') else None
+
+
+def contained_markers(path: Path, markers: set[bytes]) -> set[bytes]:
+    found, tail, keep = set(), b'', max(map(len, markers)) - 1
+    with path.open('rb') as stream:
+        while block := stream.read(4 * 1024 * 1024):
+            window = tail + block
+            found.update(marker for marker in markers - found if marker in window)
+            tail = window[-keep:]
+    return found
+
+
+def static_runtimes(path: Path, relative: str) -> set[str]:
+    """Notice components for runtime code linked statically into a PE image."""
+    linker = pe_linker_major(path)
+    if linker is None:
+        return set()
+    found = contained_markers(path, {marker for _, marker in STATIC_RUNTIMES} | {GCC_IDENT})
+    components = {component for component, marker in STATIC_RUNTIMES if marker in found}
+    if 'MinGW-w64-runtime' in components and GCC_IDENT in found:
+        components.add('gcc-runtime')
+    if linker == GNU_LD_MAJOR and 'MinGW-w64-runtime' not in components:
+        raise NoticeError('GNU-linked binary without a recognised MinGW-w64 runtime: ' + relative)
+    return components
 
 
 def dependency_sources(products: dict, compiled_engine: Path, ui: Path) -> dict[str, list[Path]]:
@@ -128,6 +178,7 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
     project_components = sorted(sources)
     selected = set(sources)
     artifacts = []
+    linked_runtimes: dict[str, set[str]] = {}
     cover = Path(products['consumer']['cover']) if products.get('consumer', {}).get('cover') else None
 
     def select(component: str) -> None:
@@ -161,13 +212,18 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
         if kind == 'text':
             continue
         components = []
+        runtimes = static_runtimes(path, relative) if kind == 'binary' else set()
+        for runtime in sorted(runtimes):
+            select(runtime)
+        if runtimes:
+            linked_runtimes[relative] = runtimes
         if relative in project_files:
             components = sorted(selected)
         elif kind == 'binary':
             component = LIBRARIES.get(library_name(path.name))
             if not component:
                 raise NoticeError('No notice entry for staged binary: ' + relative)
-            select(component); components = [component]
+            select(component); components = [component] + sorted(runtimes - {component})
         elif kind == 'font':
             component = FONT_SETS.get(path.name)
             if not component or ui is None or not same_file(path, ui / 'assets/common/fonts' / path.name):
@@ -209,7 +265,7 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
         component_records[component] = {'notices': records}
     for artifact in artifacts:
         if artifact['path'] in project_files:
-            artifact['components'] = project_components
+            artifact['components'] = sorted(set(project_components) | linked_runtimes.get(artifact['path'], set()))
     receipt = {'dependencies': sorted(selected), 'components': component_records,
                'artifacts': artifacts, 'sources': provenance}
     (output / 'dependencies.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')

@@ -65,6 +65,27 @@
     ],
     "distribution": "MSYS2 mingw64 packaged notices"
   },
+  "MinGW-w64-runtime": {
+    "files": [
+      "mingw-w64-crt/COPYING.MinGW-w64-runtime.txt",
+      "mingw-w64-crt/COPYING",
+      "mingw-w64-crt/COPYING.MinGW-w64.txt"
+    ],
+    "repository": "https://git.code.sf.net/p/mingw-w64/mingw-w64",
+    "commit": "40ab95d18df4cce9c283bf2de275dd32b6ef0e6b",
+    "paths": {
+      "mingw-w64-crt/COPYING.MinGW-w64-runtime.txt": "COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt",
+      "mingw-w64-crt/COPYING": "COPYING",
+      "mingw-w64-crt/COPYING.MinGW-w64.txt": "COPYING.MinGW-w64/COPYING.MinGW-w64.txt"
+    },
+    "blobs": {
+      "mingw-w64-crt/COPYING.MinGW-w64-runtime.txt": "776d5f1034240f6dae0ce59d592f9c6f4ad29e7d",
+      "mingw-w64-crt/COPYING": "28fa9514c036c2ae6a545fc9fe75c37baecf596d",
+      "mingw-w64-crt/COPYING.MinGW-w64.txt": "decbf46bde9d87a0c2250fe33ece1b7e0724ee6e"
+    },
+    "distribution": "MSYS2 mingw-w64-x86_64-crt-git 13.0.0.r354.g40ab95d18-1 share/licenses/crt (byte-identical)",
+    "covers": "MinGW-w64 CRT startup and runtime objects that a MinGW toolchain links statically into every program it builds"
+  },
   "zstd": {
     "repository": "https://github.com/facebook/zstd",
     "files": [
@@ -119,6 +140,9 @@
     "gcc-runtime/COPYING.LIB": "a9bdde5616ecdd1e980b44f360600ee8783b1f99b8cc83a2beb163a0a390e861",
     "gcc-runtime/COPYING.RUNTIME": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
     "gcc-runtime/COPYING3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "mingw-w64-crt/COPYING": "99a69660981156c21336fdb5661f89341b013c94e4bf9e1c7467b4745718397f",
+    "mingw-w64-crt/COPYING.MinGW-w64-runtime.txt": "1db8da07b436c68833c0673ffee3d9fcb2526047f3820b81661865dfedc79a1f",
+    "mingw-w64-crt/COPYING.MinGW-w64.txt": "f38e6194bd3bfa1b654f118e5acefe0aead437bbe669eee43957ccc65a7127f1",
     "libpng/LICENSE": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526",
     "SDL3/LICENSE.txt": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
     "SQLite/LICENSE": "0b76663a90e034f3d7f2af5bfada4cedec5ebc275361899eccc5c18e6f01ff1f",
