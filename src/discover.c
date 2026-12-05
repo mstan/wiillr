@@ -255,7 +255,17 @@ static int run(int argc, char** argv) {
             FILE* log=fopen(wii_package_log(package),"wb");
             if(!log){snprintf(package_error,sizeof package_error,"Cannot create the game log in the preferences folder");return 2;}
             fclose(log);
-            if(!freopen(wii_package_log(package),"ab",stdout) || !freopen(wii_package_log(package),"ab",stderr))return 2;
+            if(!freopen(wii_package_log(package),"ab",stdout))return 2;
+            /* Both streams must share one file position. Independent append
+             * handles can overwrite a refusal while another stream flushes. */
+            fflush(stderr);
+#ifdef _WIN32
+            if(_dup2(_fileno(stdout),_fileno(stderr)))return 2;
+#else
+            if(dup2(fileno(stdout),fileno(stderr))<0)return 2;
+#endif
+            setvbuf(stdout,NULL,_IONBF,0);
+            setvbuf(stderr,NULL,_IONBF,0);
         }
         if(package_menu_request) {
             const bool force=!strcmp(action,"--launcher-settings") ||

@@ -383,7 +383,11 @@ extern "C" int32_t wii_es_ticket_views(WiiFs* s,uint64_t title,uint8_t* output,u
     if(!s || !count || (capacity && !output))return -1017;
     char path[80];std::snprintf(path,sizeof path,"/ticket/%08x/%08x.tik",uint32_t(title>>32),uint32_t(title));
     check_path(s,path);File::IOFile file(s->root.generic_string()+path,"rb");
-    if(!file){*count=0;return 0;}
+    if(!file){
+      std::fprintf(stderr,"ES title lookup: check=ticket title=%016llx views=0 reason=missing-installed-ticket\n",
+          (unsigned long long)title);
+      *count=0;return 0;
+    }
     const auto size=file.GetSize();if(!size || size>0x100000 || size%0x2a4)return -1017;
     std::vector<uint8_t> bytes(size);if(!file.ReadArray(bytes.data(),bytes.size()))return -117;
     const uint32_t total=uint32_t(size/0x2a4);
@@ -403,7 +407,11 @@ extern "C" int32_t wii_es_ticket_views(WiiFs* s,uint64_t title,uint8_t* output,u
 struct InstalledTmd {std::vector<uint8_t> bytes;uint32_t base=0,count=0;};
 static int32_t read_installed_tmd(WiiFs* s,uint64_t title,InstalledTmd& tmd) {
     char path[80];std::snprintf(path,sizeof path,"/title/%08x/%08x/content/title.tmd",uint32_t(title>>32),uint32_t(title));
-    check_path(s,path);File::IOFile file(s->root.generic_string()+path,"rb");if(!file)return -106;
+    check_path(s,path);File::IOFile file(s->root.generic_string()+path,"rb");if(!file){
+      std::fprintf(stderr,"ES title lookup: check=tmd title=%016llx result=-106 reason=missing-installed-metadata\n",
+          (unsigned long long)title);
+      return -106;
+    }
     if(file.GetSize()<4 || file.GetSize()>0x100000)return -1017;
     auto& bytes=tmd.bytes;bytes.resize(file.GetSize());if(!file.ReadArray(bytes.data(),bytes.size()))return -117;
     const auto kind=be32(bytes.data());tmd.base=kind==0x10000?0x240u:kind==0x10001?0x140u:kind==0x10002?0x80u:0u;
@@ -695,48 +703,54 @@ extern "C" void wii_es_release_launch(WiiTitleLaunch* launch) {
 }
 extern "C" bool wii_es_prepare_launch(WiiFs* s,uint64_t title,const uint8_t* view,WiiTitleLaunch* out,int32_t* status) {
   if(!status)return false;*status=-1017;
+  const auto refused=[&](int32_t code,const char* check){
+    *status=code;std::fprintf(stderr,"ES launch refused: title=%016llx check=%s result=%d\n",
+        (unsigned long long)title,check,code);return true;
+  };
   try {
-    if(!s || !view || !out || out->image)return true;
-    uint32_t count=0;*status=wii_es_ticket_views(s,title,nullptr,0,&count);if(*status)return true;
-    if(!count){*status=-1028;return true;}
-    std::vector<uint8_t> views(count*0xd8);*status=wii_es_ticket_views(s,title,views.data(),count,&count);if(*status)return true;
+    if(!s || !view || !out || out->image)return refused(-1017,"request");
+    uint32_t count=0;*status=wii_es_ticket_views(s,title,nullptr,0,&count);if(*status)return refused(*status,"ticket-view-count");
+    if(!count)return refused(-1028,"installed-ticket");
+    std::vector<uint8_t> views(count*0xd8);*status=wii_es_ticket_views(s,title,views.data(),count,&count);if(*status)return refused(*status,"ticket-views");
     bool found=false;for(uint32_t n=0;n<count;n++)if(!std::memcmp(view,views.data()+n*0xd8,0xd8))found=true;
-    if(!found){*status=-1017;return true;}
-    for(unsigned n=0;n<8;n++)if(be32(view+0x98+n*8))return false; // usage accounting not implemented
-    InstalledTmd tmd;*status=read_installed_tmd(s,title,tmd);if(*status)return true;
+    if(!found)return refused(-1017,"ticket-view-identity");
+    for(unsigned n=0;n<8;n++)if(be32(view+0x98+n*8)){
+      refused(-1017,"usage-accounting-unimplemented");return false;
+    }
+    InstalledTmd tmd;*status=read_installed_tmd(s,title,tmd);if(*status)return refused(*status,"installed-tmd");
     const auto* header=tmd.bytes.data()+tmd.base;
     const uint32_t boot=uint32_t(header[0xa0])<<8|header[0xa1];
     const uint8_t* content=nullptr;
     for(uint32_t n=0;n<tmd.count;n++) {
       const auto* entry=header+0xa4+n*36;
-      if((uint32_t(entry[4])<<8|entry[5])==boot){if(content){*status=-1017;return true;}content=entry;}
+      if((uint32_t(entry[4])<<8|entry[5])==boot){if(content)return refused(-1017,"ambiguous-boot-index");content=entry;}
     }
-    if(!content){*status=-1017;return true;}
+    if(!content)return refused(-1017,"missing-boot-index");
     const uint64_t size=uint64_t(be32(content+8))<<32|be32(content+12);
-    if(!size || size>64*1024*1024){*status=-1017;return true;}
+    if(!size || size>64*1024*1024)return refused(-1017,"boot-size");
     check_path(s,"/sys/uid.sys");File::IOFile users((s->root/"sys/uid.sys").generic_string(),"rb");
     const auto users_size=users?users.GetSize():0;
-    if(!users || users_size%12 || users_size>0x100000){*status=-1009;return true;}
+    if(!users || users_size%12 || users_size>0x100000)return refused(-1009,"uid-database");
     std::map<uint32_t,uint64_t> uids;std::map<uint64_t,uint32_t> titles;uint8_t record[12];
     for(uint64_t n=0;n<users_size;n+=12) {
-      if(!users.ReadArray(record,12)){*status=-1009;return true;}
+      if(!users.ReadArray(record,12))return refused(-1009,"uid-read");
       const uint64_t id=uint64_t(be32(record))<<32|be32(record+4);const auto uid=be32(record+8);
-      if(!uids.emplace(uid,id).second || !titles.emplace(id,uid).second){*status=-1009;return true;}
+      if(!uids.emplace(uid,id).second || !titles.emplace(id,uid).second)return refused(-1009,"duplicate-uid");
     }
-    if(!titles.contains(title)){*status=-1009;return true;}
+    if(!titles.contains(title))return refused(-1009,"missing-title-uid");
     std::vector<uint8_t> image(size);const auto handle=open_installed_content(s,title,boot);
-    if(handle<0){*status=handle;return true;}
+    if(handle<0)return refused(handle,"open-boot-content");
     const auto got=wii_es_content_read(s,handle,image.data(),uint32_t(size));
     const auto closed=wii_es_content_close(s,handle);
-    if(got!=int32_t(size) || closed){*status=-117;return true;}
+    if(got!=int32_t(size) || closed)return refused(-117,"read-boot-content");
     const auto hash=content_sha1(image);
-    if(std::memcmp(hash.data(),content+16,20)){*status=-1022;return true;}
-    auto* owned=static_cast<uint8_t*>(std::malloc(image.size()));if(!owned){*status=-117;return true;}
+    if(std::memcmp(hash.data(),content+16,20))return refused(-1022,"boot-content-sha1");
+    auto* owned=static_cast<uint8_t*>(std::malloc(image.size()));if(!owned)return refused(-117,"boot-allocation");
     std::memcpy(owned,image.data(),image.size());
     *out={title,uint64_t(be32(header+0x44))<<32|be32(header+0x48),titles.at(title),uint32_t(size),
           uint16_t(uint16_t(header[0x58])<<8|header[0x59]),owned,false};
     *status=0;return true;
-  }catch(const std::exception&){*status=-117;return true;}
+  }catch(const std::exception&){return refused(-117,"filesystem-exception");}
 }
 extern "C" int32_t wii_es_content_read(WiiFs* s,uint32_t handle,uint8_t* data,uint32_t size) {
   return content_handle(s,handle)?wii_fs_read(s,handle,data,size):-1017;
