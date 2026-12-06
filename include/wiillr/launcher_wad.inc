@@ -49,23 +49,45 @@ static void wad_source_path(void) {
 /* Source-file metadata belongs to the selected managed profile, rather than
  * the boot image or the DLC content count. NUL separates UTF-8 paths (including
  * paths with newlines); repeated imports of the same source count only once. */
+static void wad_source_normalize(char* path) {
+#ifdef _WIN32
+    for(char* p=path;*p;++p)if(*p=='\\')*p='/';
+#else
+    (void)path;
+#endif
+}
+static bool wad_source_equal(const char* a,const char* b) {
+#ifdef _WIN32
+    return !SDL_strcasecmp(a,b);
+#else
+    return !strcmp(a,b);
+#endif
+}
 static void wad_dlc_sources(const char* added) {
     char source[32768],cache[32768];
     if(!wad_copy(source,sizeof source,added?added:""))return;
+    wad_source_normalize(source);
     uint64_t hash=UINT64_C(14695981039346656037);
     for(const unsigned char* p=(const unsigned char*)wad.nand;*p;++p)
         hash=(hash^*p)*UINT64_C(1099511628211);
     if(snprintf(cache,sizeof cache,"%s/dlc-files-%016llx.cfg",wad.directory,
                 (unsigned long long)hash)>=(int)sizeof cache)return;
     size_t size=0;char* paths=SDL_LoadFile(cache,&size);
-    size_t count=0;bool found=false,valid=size<=1024*1024;
+    size_t count=0,used=0;bool found=false,valid=size<=1024*1024;
     for(size_t offset=0;paths && valid && offset<size;) {
         const char* end=memchr(paths+offset,0,size-offset);
         if(!end || end==paths+offset || end-(paths+offset)>=32768){valid=false;break;}
-        if(!strcmp(paths+offset,source))found=true;
-        ++count;offset=(size_t)(end-paths)+1;
+        const size_t length=(size_t)(end-(paths+offset))+1;
+        wad_source_normalize(paths+offset);
+        if(wad_source_equal(paths+offset,source))found=true;
+        bool duplicate=false;
+        for(size_t prior=0;prior<used;prior+=strlen(paths+prior)+1)
+            if(wad_source_equal(paths+prior,paths+offset)){duplicate=true;break;}
+        if(!duplicate){memmove(paths+used,paths+offset,length);used+=length;++count;}
+        offset+=length;
     }
     if(!paths || !valid){SDL_free(paths);paths=NULL;size=0;count=0;found=false;}
+    else size=used;
     if(*source && !found) {
         const size_t length=strlen(source)+1;
         char* updated=SDL_realloc(paths,size+length);
