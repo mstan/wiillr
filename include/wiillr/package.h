@@ -34,6 +34,7 @@ bool wii_package_import_system(WiiPackage*,const char* source,const char* keys,
 typedef struct WiiPackageGameInfo {
     const char *boot,*nand,*user;
     unsigned uid,gid,ios;
+    bool original_system;
 } WiiPackageGameInfo;
 bool wii_package_game_info(const WiiPackage*,WiiPackageGameInfo*);
 /* WAD selects the fresh managed profile; a full backup/folder selects a new

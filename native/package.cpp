@@ -431,7 +431,8 @@ extern "C" bool wii_package_import_system(WiiPackage* p,const char* source,const
 extern "C" bool wii_package_game_info(const WiiPackage* p,WiiPackageGameInfo* info) {
     if(!p || p->menu || !info)return false;
     *info={p->boot.c_str(),p->nand.c_str(),p->user.c_str(),
-        number(p->uid,0xffffffffu),number(p->gid,0xffffu),number(p->ios,255)};
+        number(p->uid,0xffffffffu),number(p->gid,0xffffu),number(p->ios,255),
+        fs::u8path(p->nand)!=fs::u8path(p->user)/"nand"};
     return true;
 }
 extern "C" bool wii_package_import_game(WiiPackage* p,const char* source,const char* key,

@@ -8,6 +8,7 @@ static struct {
     char nand[32768],directory[32768],key[32768],key_cache[32768];
     char dlc_cache[32768],dlc_path[32768],status[256],dlc_status[128];
     unsigned uid,gid;
+    bool original_system;
 } wad;
 static const char* const wad_patterns[]={"*.wad"};
 static const char* const key_patterns[]={"*.bin","*.key","*.txt"};
@@ -38,7 +39,7 @@ static bool wad_binding(void) {
     WiiPackageGameInfo info={0};
     if(!wii_package_game_info(wad_package,&info) ||
        !wad_copy(wad.nand,sizeof wad.nand,info.nand))return false;
-    wad.uid=info.uid;wad.gid=info.gid;return true;
+    wad.uid=info.uid;wad.gid=info.gid;wad.original_system=info.original_system;return true;
 }
 static bool wad_key(char* error,size_t capacity) {
     if(!wii_common_key_import(wad.key,wad.key_cache,error,capacity))return false;
@@ -70,7 +71,8 @@ static void wad_imported(const char* image) {
     // Reload title-owned capabilities for the newly selected profile. Their
     // provider storage is static; no model pointer references a retired NAND.
     (void)wii_launcher_mods_prepare(&game_info,wad.directory,wad.nand);
-    snprintf(wad.status,sizeof wad.status,"Game files are ready.");
+    snprintf(wad.status,sizeof wad.status,"%s",wad.original_system?
+        "Original system data is ready.":"Standalone game files are ready.");
 }
 static int wad_import_source(const char* path,char* out,size_t capacity,char* error,size_t error_capacity) {
     SDL_PathInfo input;
@@ -117,7 +119,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     const char* directory=getenv("WIILLR_USER_DIR");char* pref=NULL;
     if(wad_package) {
         WiiPackageGameInfo info={0};if(!wii_package_game_info(wad_package,&info))return 2;
-        directory=info.user;
+        directory=info.user;wad.original_system=info.original_system;
     } else if(!directory || !*directory) {
         pref=SDL_GetPrefPath("RetroPortingToolKit",wad_title.name);directory=pref;
     }
@@ -141,7 +143,8 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
         memcpy(wad.dlc_path,saved,size);wad.dlc_path[size]=0;
     }
     SDL_free(saved);wad_dlc_status();
-    snprintf(wad.status,sizeof wad.status,"%s",valid?"Game files are ready.":"Game files have not been imported.");
+    snprintf(wad.status,sizeof wad.status,"%s",!valid?"Game files have not been imported.":
+        wad.original_system?"Original system data is ready.":"Standalone game files are ready.");
     RecompLauncherCGameInfo game={0};launcher_profile_apply("wii",&game);
     game.name=wad_title.name;game.region=wad_title.region;game.num_players=1;
     game.known_sha256=(const uint8_t(*)[32])wad_title.boot_sha256;game.num_known_sha256=wad_title.num_boot_hashes;
