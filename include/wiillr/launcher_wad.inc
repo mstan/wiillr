@@ -7,6 +7,8 @@ static bool wad_package_started;
 static struct {
     char nand[32768],directory[32768],key[32768],key_cache[32768],key_choice[32768],advanced_choice[32768];
     char dlc_cache[32768],dlc_path[32768],status[256],dlc_status[128];
+    char source_cache[32768],source_path[32768];
+    size_t dlc_file_count;
     unsigned uid,gid;
     bool original_system;
 } wad;
@@ -34,6 +36,49 @@ static bool installed_valid(const char* image,const char* nand,unsigned uid,unsi
 static bool wad_copy(char* to,size_t capacity,const char* from) {
     if(!from || strlen(from)>=capacity)return false;
     strcpy(to,from);return true;
+}
+static void wad_source_path(void) {
+    wad.source_path[0]=0;
+    if(wad.original_system)return;
+    size_t size=0;void* saved=SDL_LoadFile(wad.source_cache,&size);
+    if(saved && size<sizeof wad.source_path && !memchr(saved,0,size)) {
+        memcpy(wad.source_path,saved,size);wad.source_path[size]=0;
+    }
+    SDL_free(saved);
+}
+/* Source-file metadata belongs to the selected managed profile, rather than
+ * the boot image or the DLC content count. NUL separates UTF-8 paths (including
+ * paths with newlines); repeated imports of the same source count only once. */
+static void wad_dlc_sources(const char* added) {
+    char source[32768],cache[32768];
+    if(!wad_copy(source,sizeof source,added?added:""))return;
+    uint64_t hash=UINT64_C(14695981039346656037);
+    for(const unsigned char* p=(const unsigned char*)wad.nand;*p;++p)
+        hash=(hash^*p)*UINT64_C(1099511628211);
+    if(snprintf(cache,sizeof cache,"%s/dlc-files-%016llx.cfg",wad.directory,
+                (unsigned long long)hash)>=(int)sizeof cache)return;
+    size_t size=0;char* paths=SDL_LoadFile(cache,&size);
+    size_t count=0;bool found=false,valid=size<=1024*1024;
+    for(size_t offset=0;paths && valid && offset<size;) {
+        const char* end=memchr(paths+offset,0,size-offset);
+        if(!end || end==paths+offset || end-(paths+offset)>=32768){valid=false;break;}
+        if(!strcmp(paths+offset,source))found=true;
+        ++count;offset=(size_t)(end-paths)+1;
+    }
+    if(!paths || !valid){SDL_free(paths);paths=NULL;size=0;count=0;found=false;}
+    if(*source && !found) {
+        const size_t length=strlen(source)+1;
+        char* updated=SDL_realloc(paths,size+length);
+        if(updated) {
+            paths=updated;memcpy(paths+size,source,length);size+=length;++count;
+            if(!recomp_atomic_file_store(cache,paths,size))
+                fprintf(stderr,"DLC source names could not be saved\n");
+        }
+    }
+    wad.dlc_file_count=count;
+    for(size_t offset=0;paths && offset<size;offset+=strlen(paths+offset)+1)
+        wad_copy(wad.dlc_path,sizeof wad.dlc_path,paths+offset);
+    SDL_free(paths);
 }
 static bool wad_binding(void) {
     if(!wad_package)return true;
@@ -70,21 +115,28 @@ static int wad_import_dlc(void* context,const char* path,char* error,size_t capa
     wii_launcher_mods_dlc_installed();
     if(!recomp_atomic_file_store(wad.dlc_cache,path,strlen(path)))
         fprintf(stderr,"DLC installed, but its source path could not be saved\n");
+    wad_dlc_sources(path);
     snprintf(wad.dlc_status,sizeof wad.dlc_status,"Installed");return 1;
 }
 static void wad_dlc_status(void) {
     snprintf(wad.dlc_status,sizeof wad.dlc_status,"Not added");
+    wad.dlc_file_count=0;
     WiiFs* fs=wii_fs_mount(wad.nand,0,0);
     if(fs) {
         unsigned count=0;
-        if(wad_title.dlc_title && !wii_es_ticket_views(fs,wad_title.dlc_title,NULL,0,&count) && count)
+        if(wad_title.dlc_title && !wii_es_ticket_views(fs,wad_title.dlc_title,NULL,0,&count) && count) {
             snprintf(wad.dlc_status,sizeof wad.dlc_status,"Installed");
+            wad_dlc_sources(NULL);
+            /* Migrate the one source remembered by earlier standalone builds. */
+            if(!wad.dlc_file_count && !wad.original_system && *wad.dlc_path)wad_dlc_sources(wad.dlc_path);
+        }
         wii_fs_unmount(fs);
     }
 }
 static void wad_imported(const char* image) {
     (void)image;
     if(!wad_binding())return;
+    wad_source_path();
     wad_dlc_status();
     // Reload title-owned capabilities for the newly selected profile. Their
     // provider storage is static; no model pointer references a retired NAND.
@@ -116,6 +168,8 @@ static int wad_import_source(const char* path,char* out,size_t capacity,char* er
     }
     if(!recomp_atomic_file_store(rom_cache_path,out,strlen(out)))
         fprintf(stderr,"Game imported, but its source path could not be saved\n");
+    if(is_wad && !recomp_atomic_file_store(wad.source_cache,path,strlen(path)))
+        fprintf(stderr,"The original WAD source name could not be saved\n");
     return 1;
 }
 int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned gid,
@@ -148,6 +202,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
        snprintf(wad.key_cache,sizeof wad.key_cache,"%s/wii-common-key.bin",directory)>=(int)sizeof wad.key_cache ||
        snprintf(wad.key_choice,sizeof wad.key_choice,"%s/common-key.cfg",directory)>=(int)sizeof wad.key_choice ||
        snprintf(wad.advanced_choice,sizeof wad.advanced_choice,"%s/show-system-options.cfg",directory)>=(int)sizeof wad.advanced_choice ||
+       snprintf(wad.source_cache,sizeof wad.source_cache,"%s/game-wad.cfg",directory)>=(int)sizeof wad.source_cache ||
        snprintf(wad.dlc_cache,sizeof wad.dlc_cache,"%s/dlc.cfg",directory)>=(int)sizeof wad.dlc_cache) {
         SDL_free(pref);return 2;
     }
@@ -168,7 +223,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     if(saved && size<sizeof wad.dlc_path && !memchr(saved,0,size)) {
         memcpy(wad.dlc_path,saved,size);wad.dlc_path[size]=0;
     }
-    SDL_free(saved);wad_dlc_status();
+    SDL_free(saved);wad_dlc_status();wad_source_path();
     snprintf(wad.status,sizeof wad.status,"%s",!valid?"Game files have not been imported.":
         wad.original_system?"Original system data is ready.":"Standalone game files are ready.");
     RecompLauncherCGameInfo game={0};launcher_profile_apply("wii",&game);
@@ -180,6 +235,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     game.system_media_title="Game files";game.system_media_status=wad.status;
     game.system_media_note="Select the original retail game WAD. Its data is imported automatically.";
     game.system_media_imported=wad_imported;
+    game.system_media_source_path=wad.source_path;
     game.system_media_folders=wad_package && wii_package_standalone(wad_package);
     game.system_media_keys_path=wad.key;game.system_media_keys_capacity=sizeof wad.key;
     game.system_media_keys_name="Wii common key";
@@ -197,6 +253,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     game.prepare_success_status="Game files are ready.";game.host_persists_paths=1;
     if(wad_title.dlc_title) {
         game.import_dlc=wad_import_dlc;game.dlc_path=wad.dlc_path;game.dlc_status=wad.dlc_status;
+        game.dlc_file_count=&wad.dlc_file_count;
         game.dlc_patterns=wad_patterns;game.num_dlc_patterns=1;game.dlc_filter_desc="Original Wii downloadable content (*.wad)";
     }
     if(!wii_launcher_mods_prepare(&game,directory,nand) ||
