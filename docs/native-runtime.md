@@ -40,8 +40,9 @@ The first supported title is Mega Man 9 (USA). Its boot image must match the
 installed ticket/TMD in the copied NAND profile. `--launcher-check` verifies
 that identity without opening a window or booting the game.
 For a finite guest workload through the packaged launcher's normal Import and
-Play controls, use `--launcher-settings --cycles N`. This is a guest-cycle
+Play controls, use `--launcher-settings --cycles N [MEM1-OUTPUT]`. This is a guest-cycle
 budget, not an elapsed-time cutoff; the default interactive session is unchanged.
+The optional output uses the existing snapshot/display-capture path.
 
 When a channel declares a separate original program, the engine prepares that
 program internally from the same installed title. It verifies the original boot

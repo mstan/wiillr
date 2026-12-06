@@ -1,7 +1,7 @@
-#define WIILLR_HAS_WAD_PACKAGE 1
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Included by a title's policy after its WiiLauncherWadTitle declaration.
  * All buffers outlive the launcher's worker and in-session settings window. */
+#define WIILLR_HAS_WAD_PACKAGE 1
 static WiiPackage* wad_package;
 static bool wad_package_started;
 static struct {
@@ -141,7 +141,7 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
         memcpy(wad.dlc_path,saved,size);wad.dlc_path[size]=0;
     }
     SDL_free(saved);wad_dlc_status();
-    snprintf(wad.status,sizeof wad.status,"%s",valid?"Game files are ready.":"Select your common key, then import the original game WAD.");
+    snprintf(wad.status,sizeof wad.status,"%s",valid?"Game files are ready.":"Game files have not been imported.");
     RecompLauncherCGameInfo game={0};launcher_profile_apply("wii",&game);
     game.name=wad_title.name;game.region=wad_title.region;game.num_players=1;
     game.known_sha256=(const uint8_t(*)[32])wad_title.boot_sha256;game.num_known_sha256=wad_title.num_boot_hashes;
@@ -149,12 +149,12 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     game.rom_noun="Game WAD";game.rom_patterns=wad_patterns;game.num_rom_patterns=1;
     game.rom_filter_desc="Original WiiWare game (*.wad)";
     game.system_media_title="Game files";game.system_media_status=wad.status;
-    game.system_media_note="Select your original game WAD and Wii common key. DLC is optional. Your original files are left untouched.";
+    game.system_media_note="Only your game WAD and Wii common key are needed. Add DLC if you own it.";
     game.system_media_imported=wad_imported;
     game.system_media_folders=wad_package && wii_package_standalone(wad_package);
     game.system_media_keys_path=wad.key;game.system_media_keys_capacity=sizeof wad.key;
     game.system_media_keys_name="Wii common key";
-    game.system_media_keys_note="Your own 16-byte key file or 32-digit hexadecimal text. No NAND backup is needed for the default game import.";
+    game.system_media_keys_note="Select your 16-byte key file or its 32-digit hexadecimal text.";
     game.system_media_keys_patterns=key_patterns;game.num_system_media_keys_patterns=3;
     game.system_media_keys_filter_desc="Wii common key (*.bin; *.key; *.txt)";
     game.system_media_keys_required=1;

@@ -251,7 +251,7 @@ static bool package_validate(const char* image,const char* nand,unsigned uid,uns
 }
 static bool restart_launcher;
 static bool package_request(int argc,char** argv) {
-    return argc==1 || ((argc==2 || (argc==4 && !strcmp(argv[2],"--cycles"))) && (!strcmp(argv[1],"--launcher") ||
+    return argc==1 || ((argc==2 || ((argc==4 || argc==5) && !strcmp(argv[2],"--cycles"))) && (!strcmp(argv[1],"--launcher") ||
         !strcmp(argv[1],"--launcher-settings") || !strcmp(argv[1],"--launcher-check") ||
         !strcmp(argv[1],"--menu-launcher") || !strcmp(argv[1],"--menu-launcher-settings") ||
         !strcmp(argv[1],"--menu-launcher-check")));
@@ -265,7 +265,8 @@ static int run(int argc, char** argv) {
         const char* action=argc==1?"--launcher":argv[1];
         // The normal package UI can use the same finite guest workload as
         // direct CLI startup. This changes no input, import or Play gates.
-        char* package_cycles=argc==4?argv[3]:NULL;
+        char* package_cycles=argc>=4?argv[3]:NULL;
+        char* package_output=argc==5?argv[4]:NULL;
         if(package_cycles) {
             char* end;errno=0;const unsigned long long value=strtoull(package_cycles,&end,10);
             if(errno || !*package_cycles || *end || !value || value>62985600000000ull)return 2;
@@ -307,6 +308,7 @@ static int run(int argc, char** argv) {
         }
         wii_package_arguments(package,argv[0],action,&argc,&argv);
         if(package_cycles && argc>3)argv[3]=package_cycles;
+        if(package_output && argc>4)argv[4]=package_output;
     }
     if(argc>1 && (!strcmp(argv[1],"--launcher") ||
         !strcmp(argv[1],"--launcher-settings") || !strcmp(argv[1],"--launcher-check") ||

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: MIT */
 #ifndef WIILLR_LAUNCHER_WAD_H
 #define WIILLR_LAUNCHER_WAD_H
 #include "wiillr/wad.h"
