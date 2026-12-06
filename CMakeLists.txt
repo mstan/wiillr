@@ -516,6 +516,9 @@ if(WIILLR_PPC_GENERATED_DIR)
     wiillr_add_wad_importer("${WIILLR_DSP_DONOR_SOURCE}")
     set(RECOMP_UI_SDL3 ON)
     set(RECOMP_UI_ENABLE_MODS ON)
+    # A retained build tree may have cached a previous checkout's UI root.
+    # Use the selected provider for headers, implementation and provenance.
+    set(RECOMP_UI_ROOT "${WIILLR_UI_SOURCE_DIR}")
     include(${WIILLR_UI_SOURCE_DIR}/recomp_ui.cmake)
     set_property(SOURCE src/launcher.c APPEND PROPERTY COMPILE_DEFINITIONS "WIILLR_LAUNCHER_POLICY=\"${WIILLR_LAUNCHER_POLICY}\"")
     target_sources(wiillr-native PRIVATE src/launcher.c src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})

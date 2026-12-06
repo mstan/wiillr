@@ -251,7 +251,7 @@ static bool package_validate(const char* image,const char* nand,unsigned uid,uns
 }
 static bool restart_launcher;
 static bool package_request(int argc,char** argv) {
-    return argc==1 || (argc==2 && (!strcmp(argv[1],"--launcher") ||
+    return argc==1 || ((argc==2 || (argc==4 && !strcmp(argv[2],"--cycles"))) && (!strcmp(argv[1],"--launcher") ||
         !strcmp(argv[1],"--launcher-settings") || !strcmp(argv[1],"--launcher-check") ||
         !strcmp(argv[1],"--menu-launcher") || !strcmp(argv[1],"--menu-launcher-settings") ||
         !strcmp(argv[1],"--menu-launcher-check")));
@@ -263,6 +263,13 @@ static int run(int argc, char** argv) {
 #ifdef RECOMP_LAUNCHER
     if(package_request(argc,argv)) {
         const char* action=argc==1?"--launcher":argv[1];
+        // The normal package UI can use the same finite guest workload as
+        // direct CLI startup. This changes no input, import or Play gates.
+        char* package_cycles=argc==4?argv[3]:NULL;
+        if(package_cycles) {
+            char* end;errno=0;const unsigned long long value=strtoull(package_cycles,&end,10);
+            if(errno || !*package_cycles || *end || !value || value>62985600000000ull)return 2;
+        }
         const bool check=!strcmp(action,"--launcher-check") || !strcmp(action,"--menu-launcher-check");
         const char* base=SDL_GetBasePath();const char* name=wii_package_name(base);
         package_menu_request=wii_package_system_kind(base);
@@ -294,8 +301,12 @@ static int run(int argc, char** argv) {
                              !strcmp(action,"--menu-launcher-settings");
             const int setup=wii_launcher_menu_package(package,force,check);
             if(setup)return setup==1?0:setup;
+        } else {
+            const int setup=wii_launcher_game_package(package,!strcmp(action,"--launcher-settings"),check);
+            if(setup!=-1 && (setup || check))return setup==1?0:setup;
         }
         wii_package_arguments(package,argv[0],action,&argc,&argv);
+        if(package_cycles && argc>3)argv[3]=package_cycles;
     }
     if(argc>1 && (!strcmp(argv[1],"--launcher") ||
         !strcmp(argv[1],"--launcher-settings") || !strcmp(argv[1],"--launcher-check") ||

@@ -1,0 +1,198 @@
+#define WIILLR_HAS_WAD_PACKAGE 1
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Included by a title's policy after its WiiLauncherWadTitle declaration.
+ * All buffers outlive the launcher's worker and in-session settings window. */
+static WiiPackage* wad_package;
+static bool wad_package_started;
+static struct {
+    char nand[32768],directory[32768],key[32768],key_cache[32768];
+    char dlc_cache[32768],dlc_path[32768],status[256],dlc_status[128];
+    unsigned uid,gid;
+} wad;
+static const char* const wad_patterns[]={"*.wad"};
+static const char* const key_patterns[]={"*.bin","*.key","*.txt"};
+
+static bool wad_verify_file(const char* path) {
+    size_t size=0;void* image=SDL_LoadFile(path,&size);
+    const bool ok=image && size>=0x100 && size<=0x5800000 && wii_launcher_verify(image,size);
+    SDL_free(image);return ok;
+}
+static bool installed_valid(const char* image,const char* nand,unsigned uid,unsigned gid) {
+    WiiFs* fs=wii_fs_mount(nand,uid,(uint16_t)gid);
+    uint64_t title=0;uint32_t count=0;unsigned char view[0xd8];
+    WiiTitleLaunch launch={0};int32_t result=0;
+    bool valid=fs && wii_fs_boot_title(fs,&title) && title==wad_title.original.title &&
+        wii_es_ticket_views(fs,title,view,1,&count)==0 && count==1 &&
+        wii_es_prepare_launch(fs,title,view,&launch,&result) && result==0 &&
+        launch.title==title && launch.ios==wad_title.original.ios_title &&
+        launch.uid==uid && launch.gid==gid && wii_launcher_verify(launch.image,launch.size);
+    wii_es_release_launch(&launch);if(fs)wii_fs_unmount(fs);
+    return valid && wad_verify_file(image);
+}
+static bool wad_copy(char* to,size_t capacity,const char* from) {
+    if(!from || strlen(from)>=capacity)return false;
+    strcpy(to,from);return true;
+}
+static bool wad_binding(void) {
+    if(!wad_package)return true;
+    WiiPackageGameInfo info={0};
+    if(!wii_package_game_info(wad_package,&info) ||
+       !wad_copy(wad.nand,sizeof wad.nand,info.nand))return false;
+    wad.uid=info.uid;wad.gid=info.gid;return true;
+}
+static bool wad_key(char* error,size_t capacity) {
+    if(!wii_common_key_import(wad.key,wad.key_cache,error,capacity))return false;
+    return wad_copy(wad.key,sizeof wad.key,wad.key_cache);
+}
+static int wad_import_dlc(void* context,const char* path,char* error,size_t capacity) {
+    (void)context;WiiWadInstallResult result={0};
+    if(!wad_key(error,capacity) || !wad_binding() ||
+       !wii_wad_install(path,wad.key_cache,wad.nand,wad_title.dlc_title,&result,error,capacity))return 0;
+    wii_launcher_mods_dlc_installed();
+    if(!recomp_atomic_file_store(wad.dlc_cache,path,strlen(path)))
+        fprintf(stderr,"DLC installed, but its source path could not be saved\n");
+    snprintf(wad.dlc_status,sizeof wad.dlc_status,"Installed");return 1;
+}
+static void wad_dlc_status(void) {
+    snprintf(wad.dlc_status,sizeof wad.dlc_status,"Optional");
+    WiiFs* fs=wii_fs_mount(wad.nand,0,0);
+    if(fs) {
+        unsigned count=0;
+        if(wad_title.dlc_title && !wii_es_ticket_views(fs,wad_title.dlc_title,NULL,0,&count) && count)
+            snprintf(wad.dlc_status,sizeof wad.dlc_status,"Installed");
+        wii_fs_unmount(fs);
+    }
+}
+static void wad_imported(const char* image) {
+    (void)image;
+    if(!wad_binding())return;
+    wad_dlc_status();
+    // Reload title-owned capabilities for the newly selected profile. Their
+    // provider storage is static; no model pointer references a retired NAND.
+    (void)wii_launcher_mods_prepare(&game_info,wad.directory,wad.nand);
+    snprintf(wad.status,sizeof wad.status,"Game files are ready.");
+}
+static int wad_import_source(const char* path,char* out,size_t capacity,char* error,size_t error_capacity) {
+    SDL_PathInfo input;
+    const char* extension=strrchr(path,'.');
+    const bool is_wad=SDL_GetPathInfo(path,&input) && input.type==SDL_PATHTYPE_FILE &&
+        extension && !SDL_strcasecmp(extension,".wad");
+    if(is_wad && !wad_key(error,error_capacity))return 0;
+    if(wad_package) {
+        if(!wii_package_import_game(wad_package,path,is_wad?wad.key_cache:NULL,
+                                    &wad_title.original,wii_wad_install_base,error,error_capacity))return 0;
+        WiiPackageGameInfo info={0};
+        if(!wii_package_game_info(wad_package,&info) || !wad_copy(out,capacity,info.boot)) {
+            snprintf(error,error_capacity,"The managed game path is too long.");return 0;
+        }
+    } else {
+        WiiWadBaseInstallResult result={0};
+        if(!is_wad){snprintf(error,error_capacity,"Use the packaged launcher to import original system data.");return 0;}
+        if(!wii_wad_install_base(path,wad.key_cache,wad.nand,&wad_title.original,&result,error,error_capacity))return 0;
+        const int n=snprintf(out,capacity,"%s/%s",wad.nand,result.boot_path);
+        if(n<0 || (size_t)n>=capacity || !installed_valid(out,wad.nand,result.installed.uid,result.group_id)) {
+            snprintf(error,error_capacity,"The installed game could not be verified.");return 0;
+        }
+    }
+    if(!recomp_atomic_file_store(rom_cache_path,out,strlen(out)))
+        fprintf(stderr,"Game imported, but its source path could not be saved\n");
+    return 1;
+}
+int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned gid,
+    bool force,bool check_only,char* selected,size_t capacity) {
+    char initial_image[32768];
+    if(!image || !nand || !selected || !wad_copy(selected,capacity,image))return 2;
+    const bool valid=installed_valid(image,nand,uid,gid);
+    if(check_only) {
+        if(valid)puts("{\"launcher_title_verified\":true,\"window_opened\":false}");
+        else fprintf(stderr,"launcher: import the supported original game WAD first\n");
+        return valid?0:2;
+    }
+    // Package startup already presented the normal Home screen, and now has
+    // fresh arguments bound to its selected profile. Do not open it twice.
+    if(wad_package_started)return valid?0:2;
+    // Imports can replace package-owned strings. The launcher's fallback path
+    // still reads its initial image when it returns, so keep our own copy.
+    if(!wad_copy(initial_image,sizeof initial_image,image))return 2;
+    const char* directory=getenv("WIILLR_USER_DIR");char* pref=NULL;
+    if(wad_package) {
+        WiiPackageGameInfo info={0};if(!wii_package_game_info(wad_package,&info))return 2;
+        directory=info.user;
+    } else if(!directory || !*directory) {
+        pref=SDL_GetPrefPath("RetroPortingToolKit",wad_title.name);directory=pref;
+    }
+    if(!directory || !wad_copy(wad.directory,sizeof wad.directory,directory) ||
+       !wad_copy(wad.nand,sizeof wad.nand,nand) ||
+       snprintf(config_path,sizeof config_path,"%s/config.ini",directory)>=(int)sizeof config_path ||
+       snprintf(rom_cache_path,sizeof rom_cache_path,"%s/boot.cfg",directory)>=(int)sizeof rom_cache_path ||
+       snprintf(wad.key_cache,sizeof wad.key_cache,"%s/wii-common-key.bin",directory)>=(int)sizeof wad.key_cache ||
+       snprintf(wad.dlc_cache,sizeof wad.dlc_cache,"%s/dlc.cfg",directory)>=(int)sizeof wad.dlc_cache) {
+        SDL_free(pref);return 2;
+    }
+    wad.uid=uid;wad.gid=gid;
+    const char* key=getenv("WIILLR_COMMON_KEY");
+    SDL_PathInfo key_info;
+    if(!wad_copy(wad.key,sizeof wad.key,key && *key?key:
+        SDL_GetPathInfo(wad.key_cache,&key_info) && key_info.type==SDL_PATHTYPE_FILE?wad.key_cache:"")) {
+        SDL_free(pref);return 2;
+    }
+    wad.dlc_path[0]=0;size_t size=0;void* saved=SDL_LoadFile(wad.dlc_cache,&size);
+    if(saved && size<sizeof wad.dlc_path && !memchr(saved,0,size)) {
+        memcpy(wad.dlc_path,saved,size);wad.dlc_path[size]=0;
+    }
+    SDL_free(saved);wad_dlc_status();
+    snprintf(wad.status,sizeof wad.status,"%s",valid?"Game files are ready.":"Select your common key, then import the original game WAD.");
+    RecompLauncherCGameInfo game={0};launcher_profile_apply("wii",&game);
+    game.name=wad_title.name;game.region=wad_title.region;game.num_players=1;
+    game.known_sha256=(const uint8_t(*)[32])wad_title.boot_sha256;game.num_known_sha256=wad_title.num_boot_hashes;
+    game.config_path=config_path;game.rom_cache_path=rom_cache_path;
+    game.rom_noun="Game WAD";game.rom_patterns=wad_patterns;game.num_rom_patterns=1;
+    game.rom_filter_desc="Original WiiWare game (*.wad)";
+    game.system_media_title="Game files";game.system_media_status=wad.status;
+    game.system_media_note="Select your original game WAD and Wii common key. DLC is optional. Your original files are left untouched.";
+    game.system_media_imported=wad_imported;
+    game.system_media_folders=wad_package && wii_package_standalone(wad_package);
+    game.system_media_keys_path=wad.key;game.system_media_keys_capacity=sizeof wad.key;
+    game.system_media_keys_name="Wii common key";
+    game.system_media_keys_note="Your own 16-byte key file or 32-digit hexadecimal text. No NAND backup is needed for the default game import.";
+    game.system_media_keys_patterns=key_patterns;game.num_system_media_keys_patterns=3;
+    game.system_media_keys_filter_desc="Wii common key (*.bin; *.key; *.txt)";
+    game.system_media_keys_required=1;
+    game.prepare_disc=wad_import_source;game.prepare_disc_label="Import game WAD";
+    game.prepare_busy_status="Checking and importing game files...";
+    game.prepare_success_status="Game files are ready.";game.host_persists_paths=1;
+    if(wad_title.dlc_title) {
+        game.import_dlc=wad_import_dlc;game.dlc_path=wad.dlc_path;game.dlc_status=wad.dlc_status;
+        game.dlc_patterns=wad_patterns;game.num_dlc_patterns=1;game.dlc_filter_desc="Original Wii downloadable content (*.wad)";
+    }
+    if(!wii_launcher_mods_prepare(&game,directory,nand) ||
+       !wii_launcher_peripherals_prepare(&game,directory)){SDL_free(pref);return 2;}
+    game.settings_bindings=1;if(wad_title.configure)wad_title.configure(&game);
+    load_settings(&game);game_info=game;
+    int action=RECOMP_LAUNCHER_RESULT_LAUNCH;
+    recomp_launcher_set_preserve_sdl(1);
+    if(!valid || force || !settings.skip_launcher || !launch_devices_ready(&game_info))
+        action=recomp_launcher_run_window(wad_title.name,&settings,&game_info,NULL,
+                                          valid?initial_image:NULL,selected,capacity);
+    SDL_free(pref);
+    if(action==RECOMP_LAUNCHER_RESULT_QUIT)return 1;
+    if(action!=RECOMP_LAUNCHER_RESULT_LAUNCH || !wad_binding() ||
+       !installed_valid(selected,wad.nand,wad.uid,wad.gid)) {
+        fprintf(stderr,"launcher: launch unavailable or selected content is unsupported\n");return 2;
+    }
+    if(!wad_copy(boot_image,sizeof boot_image,selected))return 2;
+    wii_launcher_mods_start();
+    char volume[8];snprintf(volume,sizeof volume,"%d",settings.enable_audio?settings.volume:0);
+    if(!set_env("WIILLR_WINDOW","1") || !set_env("GCN_WINDOW","1") ||
+       !set_env("WIILLR_WINDOW_TITLE",wad_title.name) || !set_env("GCN_AUDIO_VOLUME",volume))return 2;
+    if(!getenv("GCN_AUDIO") && !set_env("GCN_AUDIO","1"))return 2;
+    wii_launcher_input_reset();active=true;return 0;
+}
+int wii_launcher_game_package(WiiPackage* package,bool force,bool check_only) {
+    WiiPackageGameInfo info={0};char selected[32768];
+    if(!wii_package_game_info(package,&info))return 2;
+    wad_package=package;wad_package_started=false;
+    const int result=wii_launcher_start(info.boot,info.nand,info.uid,info.gid,force,check_only,selected,sizeof selected);
+    if(!result && !check_only)wad_package_started=true;
+    return result;
+}

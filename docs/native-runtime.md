@@ -39,6 +39,9 @@ Prefix the existing `wiillr-native` arguments with `--launcher`; use
 The first supported title is Mega Man 9 (USA). Its boot image must match the
 installed ticket/TMD in the copied NAND profile. `--launcher-check` verifies
 that identity without opening a window or booting the game.
+For a finite guest workload through the packaged launcher's normal Import and
+Play controls, use `--launcher-settings --cycles N`. This is a guest-cycle
+budget, not an elapsed-time cutoff; the default interactive session is unchanged.
 
 When a channel declares a separate original program, the engine prepares that
 program internally from the same installed title. It verifies the original boot
@@ -67,12 +70,17 @@ register observations; it is derived from original code, not a captured state.
 No original program bytes are included in the host.
 
 A WAD-import package starts without command-line arguments and creates fresh
-local game storage. The player selects the supported Mega Man 9 (USA) game WAD,
-clicks Import game WAD, then adds the optional DLC WAD on the main screen.
+local game storage. On the normal Home screen, the player selects their common
+key (16 raw bytes or 32 hexadecimal digits), then imports the supported game
+WAD. Matching DLC is an optional WAD import on the same screen.
 Imports preserve original tickets and metadata and verify decrypted content hashes;
 unsupported boot revisions are rejected. No game, NAND or DSP firmware is
-included in this package. System information needed by the native importer is
-derived internally from the player's original BootMii Wii backup. The HLE audio build runs
+included in this package. Standalone imports generate their own local settings;
+no NAND backup or console-specific keys are required. Advanced original-system
+import retains the full backup/extracted-NAND route, including its console keys
+when needed. It validates the compiled game before selecting a new managed
+profile. Importing a WAD selects the standalone profile again without replacing
+either profile's native saves. The HLE audio build runs
 without DSP ROM/coefficient files using its coefficient-free resampling path.
 
 ```ini
