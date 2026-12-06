@@ -578,6 +578,12 @@ static int run(int argc, char** argv) {
             if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)) {
                 fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
             }
+            /* Use the same deferred handshake as launcher/loopback controls.
+             * A script's explicit pairing request can precede WPAD startup. */
+            if(input_count>0 && input_state.present && input_state.pairing &&
+               !wii_bluetooth_pair_remote(machine.ios.bluetooth,0)) {
+                fprintf(stderr,"Scripted Remote pairing failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
+            }
             fprintf(stderr,"virtual remote input cycles=%llu buttons=%04x present=%u\n",
                     (unsigned long long)cpu.cycles,input_state.buttons,input_state.present);
             input_pending=false;
