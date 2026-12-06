@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/fs.h"
+#include "wiillr/native_ios.h"
 #include "wiillr/sha1.hpp"
 #include "FS.h"
 #include "NWC24Identity.h"
 #include <fstream>
+#include <algorithm>
+#include <vector>
 #include "wiillr/network_profile.h"
 #include "wiillr/menu_profile.h"
 #include <cstdlib>
@@ -55,6 +58,37 @@ static void check_path(WiiFs* s,const std::string& path) {
     host/=Common::EscapePath(component);
     if(reparse(host))throw std::invalid_argument("NAND reparse point");
   }
+}
+static uint64_t native_presence_queries;
+static std::vector<uint64_t> native_presence_titles;
+extern "C" void wii_es_native_presence_begin(void) {
+    native_presence_queries=0;native_presence_titles.clear();
+}
+extern "C" void wii_es_native_presence_summary(void) {
+    std::printf("{\"native_ios_presence\":1,\"queries\":%llu,\"distinct_titles\":%zu}\n",
+        (unsigned long long)native_presence_queries,native_presence_titles.size());
+}
+static const WiiNativeIosProfile* native_presence(WiiFs* s,uint64_t title) {
+#if WIILLR_IOS_NATIVE
+    const auto* profile=wii_native_ios_profile(title);
+    if(!profile)return nullptr;
+    char ticket[80],tmd[100];
+    std::snprintf(ticket,sizeof ticket,"/ticket/%08x/%08x.tik",uint32_t(title>>32),uint32_t(title));
+    std::snprintf(tmd,sizeof tmd,"/title/%08x/%08x/content/title.tmd",uint32_t(title>>32),uint32_t(title));
+    check_path(s,ticket);check_path(s,tmd);
+    // The sole native-presence policy point. A future require-real setting
+    // belongs here. Even a partial/malformed real installation takes priority.
+    if(fs::exists(s->root.generic_string()+ticket) || fs::exists(s->root.generic_string()+tmd))return nullptr;
+    ++native_presence_queries;
+    if(std::find(native_presence_titles.begin(),native_presence_titles.end(),title)==native_presence_titles.end()) {
+        native_presence_titles.push_back(title);
+        std::fprintf(stderr,"ES title lookup: check=ticket title=%016llx views=1 reason=native-provider WARNING not-installed-in-backup\n",
+            (unsigned long long)title);
+    }
+    return profile;
+#else
+    (void)s;(void)title;return nullptr;
+#endif
 }
 static std::string path_param(WiiFs* s,const uint8_t* p,size_t n) {
   if(!p || n<64 || !std::memchr(p,0,64))throw std::invalid_argument("invalid path buffer");
@@ -381,6 +415,16 @@ extern "C" int32_t wii_es_ticket_view(WiiFs* s,const uint8_t* ticket,uint32_t si
 extern "C" int32_t wii_es_ticket_views(WiiFs* s,uint64_t title,uint8_t* output,uint32_t capacity,uint32_t* count) {
   try {
     if(!s || !count || (capacity && !output))return -1017;
+    if(const auto* profile=native_presence(s,title)) {
+      *count=1;
+      if(output && capacity) {
+        // Unsigned metadata view: v0, provider title/revision, no device/key,
+        // signature, entitlement identity or usage limit. Never a ticket file.
+        std::memset(output,0,0xd8);put32(output+16,uint32_t(title>>32));put32(output+20,uint32_t(title));
+        output[26]=uint8_t(profile->revision>>8);output[27]=uint8_t(profile->revision);
+      }
+      return 0;
+    }
     char path[80];std::snprintf(path,sizeof path,"/ticket/%08x/%08x.tik",uint32_t(title>>32),uint32_t(title));
     check_path(s,path);File::IOFile file(s->root.generic_string()+path,"rb");
     if(!file){
@@ -475,6 +519,11 @@ extern "C" int32_t wii_es_tmd_view(WiiFs* s,uint64_t title,uint8_t* output,uint3
 extern "C" int32_t wii_es_stored_contents(WiiFs* s,uint64_t title,uint8_t* output,uint32_t capacity,uint32_t* count) {
   try {
     if(!s || !count || (capacity && !output))return -1017;
+    if(native_presence(s,title)) {
+      // One host implementation (identifier0), with no guest content stream.
+      // Content open/read/hash paths deliberately do not use native_presence.
+      *count=1;if(output && capacity)put32(output,0);return 0;
+    }
     InstalledTmd tmd;const auto status=read_installed_tmd(s,title,tmd);if(status)return status;
     std::vector<uint32_t> stored;
     for(uint32_t i=0;i<tmd.count;i++) {
