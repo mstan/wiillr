@@ -137,6 +137,7 @@ def static_runtimes(path: Path, relative: str) -> set[str]:
 # LICENSES/third-party/static-code.json, documents the evidence rules.
 STATIC_CODE = 'static-code.json'
 PROGRAM_ROLES = {'native', 'gx', 'tool'}
+BUNDLED = 'bundled'  # component role: code inside a staged prebuilt or packaged DLL
 
 
 def _u16(data, offset: int) -> int:
@@ -207,13 +208,14 @@ def _blank_names(data: bytes, masked: bytearray, layout: dict, table: int | None
         table += width
 
 
-def pe_static_view(data: bytes) -> tuple[set[str], bytearray] | None:
+def pe_static_view(data: bytes) -> tuple[set[str], bytearray, bool] | None:
     """Defined non-thunk COFF symbols and the image bytes minus import names.
 
     Import names (import and delay-import tables) and the COFF symbol and
     string tables are blanked in the byte view, so a marker hit is code or data
     the program carries, never a name it imports. A symbol X that also has an
-    __imp_X entry is an import thunk and is not returned.
+    __imp_X entry is an import thunk and is not returned. The flag says whether
+    the image has a readable COFF symbol table at all.
     """
     try:
         layout = _pe_layout(data)
@@ -244,7 +246,8 @@ def pe_static_view(data: bytes) -> tuple[set[str], bytearray] | None:
         symbols: set[str] = set()
         pointer, count = layout['symbols'], layout['symbol_count']
         strings = pointer + 18 * count
-        if pointer and count and strings + 4 <= len(data):
+        table = bool(pointer and count and strings + 4 <= len(data))
+        if table:
             index = 0
             while index < count:
                 entry = data[pointer + 18 * index:pointer + 18 * index + 18]
@@ -262,7 +265,7 @@ def pe_static_view(data: bytes) -> tuple[set[str], bytearray] | None:
             end = min(len(data), strings + max(_u32(data, strings), 4))
             masked[pointer:end] = bytes(end - pointer)
         imports = {name[6:] for name in symbols if name.startswith('__imp_')}
-        return {name for name in symbols if not name.startswith('__imp_') and name not in imports}, masked
+        return {name for name in symbols if not name.startswith('__imp_') and name not in imports}, masked, table
     except (IndexError, ValueError):
         return None
 
@@ -279,26 +282,41 @@ def load_static_catalog(root: Path) -> dict:
         raise NoticeError('Missing static code catalogue: ' + STATIC_CODE)
     catalog = json.loads(path.read_bytes())
     families, components = catalog.get('families'), catalog.get('components')
-    if not isinstance(families, dict) or not isinstance(components, dict):
+    prebuilt = catalog.setdefault('prebuilt', {})
+    if not isinstance(families, dict) or not isinstance(components, dict) or not families or not components:
         raise NoticeError('Static code catalogue needs families and components')
+    if not isinstance(prebuilt, dict):
+        raise NoticeError('Static code catalogue prebuilt section must be an object')
     compiled = {}
     for family, rules in families.items():
-        patterns = [(kind, pattern) for kind in ('symbols', 'markers') for pattern in rules.get(kind, ())]
-        if not patterns or set(rules) - {'symbols', 'markers'}:
+        if set(rules) - {'symbols', 'markers', 'wide_markers'}:
             raise NoticeError('Static code family has no usable evidence: ' + family)
-        compiled[family] = [(kind, re.compile(pattern if kind == 'symbols' else pattern.encode('latin-1')))
-                            for kind, pattern in patterns]
+        patterns = [('symbols', re.compile(p)) for p in rules.get('symbols', ())]
+        patterns += [('markers', re.compile(p.encode('latin-1'))) for p in rules.get('markers', ())]
+        # UTF-16LE literals, as Windows code keeps wide-character messages.
+        patterns += [('markers', re.compile(re.escape(p.encode('utf-16-le')))) for p in rules.get('wide_markers', ())]
+        if not patterns:
+            raise NoticeError('Static code family has no usable evidence: ' + family)
+        compiled[family] = patterns
     for name, entry in components.items():
         roles = entry.get('roles')
         if not entry.get('families') or set(entry['families']) - families.keys():
             raise NoticeError('Static code component names an unknown family: ' + name)
-        if not roles or set(roles) - PROGRAM_ROLES or not entry.get('notices'):
+        if not roles or set(roles) - PROGRAM_ROLES - {BUNDLED} or not entry.get('notices'):
             raise NoticeError('Static code component needs roles and notices: ' + name)
+        if (BUNDLED in roles) != bool(entry.get('binaries')) or (BUNDLED in roles and len(roles) > 1):
+            raise NoticeError('Static code component for bundled code needs only the bundled role and its binaries: ' + name)
         if 'optional' in entry and not str(entry['optional']).strip():
             raise NoticeError('Optional static code component needs a reason: ' + name)
         for check in [*entry.get('evidence', ()), *entry.get('absent', ())]:
             if set(check) not in ({'symbol'}, {'marker'}):
                 raise NoticeError('Static code evidence must be one symbol or marker: ' + name)
+    for binary, entry in prebuilt.items():
+        expected = entry.get('components', [])
+        if not entry.get('sha256') or not entry.get('release') or set(expected) - components.keys():
+            raise NoticeError('Catalogued prebuilt binary needs sha256, release and known components: ' + binary)
+        if any(binary.lower() not in {b.lower() for b in components[name].get('binaries', ())} for name in expected):
+            raise NoticeError('Catalogued prebuilt component is not bound to its binary: ' + binary)
     catalog['_compiled'] = compiled
     return catalog
 
@@ -328,18 +346,28 @@ def _source_holds(check: dict, roots: dict) -> bool:
     return 'sha256_lf' in check or 'contains' in check
 
 
-def static_code(data: bytes, relative: str, catalog: dict, roots: dict) -> tuple[list[tuple[str, dict]], list[str]]:
+def static_code(data: bytes, relative: str, catalog: dict, roots: dict,
+                bundled: bool = False) -> tuple[list[tuple[str, dict]], list[str]]:
     """Reviewed third-party components found in one PE, and the gaps found.
 
     Returns ([(component, entry)], [problem]); an empty problem list means
     every library family with evidence in the program has a reviewed
-    component whose evidence and source checks hold.
+    component whose evidence and source checks hold. A project program
+    (bundled False) is matched against project components and must carry a
+    COFF symbol table; a bundled DLL is matched only against bundled
+    components bound to its file name, by marker evidence.
     """
     view = pe_static_view(data)
     if view is None:
-        return [], []
-    symbols, masked = view
+        return [], [f'{relative}: cannot read program for the static code scan']
+    symbols, masked, table = view
+    if not bundled and not table:
+        blind = sorted(f for f, patterns in catalog['_compiled'].items() if all(k == 'symbols' for k, _ in patterns))
+        if blind:
+            return [], [f'{relative}: no COFF symbol table, so {len(blind)} symbol-only families '
+                        f'(for example {", ".join(blind[:3])}) cannot be checked']
     ordered = sorted(symbols)
+    name = Path(relative).name.lower()
     families = {}
     for family, patterns in catalog['_compiled'].items():
         for kind, pattern in patterns:
@@ -352,7 +380,11 @@ def static_code(data: bytes, relative: str, catalog: dict, roots: dict) -> tuple
                 families[family] = hit
                 break
     problems, found, matched = [], [], set()
-    for name, entry in catalog['components'].items():
+    for component, entry in catalog['components'].items():
+        if (BUNDLED in entry['roles']) != bundled:
+            continue
+        if bundled and name not in {b.lower() for b in entry['binaries']}:
+            continue
         if not set(entry['families']) & families.keys():
             continue
         if not all(_evidence(check, symbols, masked) for check in entry.get('evidence', ())):
@@ -360,10 +392,10 @@ def static_code(data: bytes, relative: str, catalog: dict, roots: dict) -> tuple
         if any(_evidence(check, symbols, masked) for check in entry.get('absent', ())):
             continue
         if not all(_source_holds(check, roots) for check in entry.get('source', ())):
-            problems.append(f'{relative}: source of {name} differs from the reviewed version')
+            problems.append(f'{relative}: source of {component} differs from the reviewed version')
             continue
         matched.update(entry['families'])
-        found.append((name, entry))
+        found.append((component, entry))
     for family in sorted(families.keys() - matched):
         problems.append(f'{relative}: contains {family} code ({families[family]}) with no catalogued '
                         'component and notice (unreviewed version or unknown library)')
@@ -444,6 +476,11 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
     program_roles = program_roles or {}
     if set(program_roles.values()) - PROGRAM_ROLES:
         raise NoticeError('Unknown program role: ' + ', '.join(sorted(set(program_roles.values()) - PROGRAM_ROLES)))
+    for relative in sorted(program_roles):
+        if relative not in project_files or not (stage / relative).is_file():
+            raise NoticeError(f'Program with role {program_roles[relative]} is not a staged project file: {relative}')
+    if program_roles and project_files - program_roles.keys():
+        raise NoticeError('Project files without a program role: ' + ', '.join(sorted(project_files - program_roles.keys())))
     static_catalog = None
     static_roots = {'engine': compiled_engine,
                     'providers': {name: Path(row['path']) for name, row in providers.items() if row.get('path')}}
@@ -451,20 +488,36 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
     static_components: dict[str, set[str]] = {}
     detected: dict[str, set[str]] = {}
 
-    def static_scan(path: Path, relative: str) -> None:
-        """Gate one project PE: every third-party family needs a reviewed notice."""
+    def static_scan(path: Path, relative: str, bundled: bool = False) -> set[str]:
+        """Gate one staged PE: every third-party family needs a reviewed notice.
+
+        Returns the notice components the scan selected for this file.
+        """
         nonlocal static_catalog
+        names: set[str] = set()
         if pe_linker_major(path) is None:
-            return  # ELF and Mach-O programs are outside this gate
+            with path.open('rb') as stream:
+                if stream.read(2) == b'MZ':
+                    static_problems.append(f'{relative}: cannot read program for the static code scan')
+            return names  # ELF and Mach-O binaries are outside this gate
         if static_catalog is None:
             static_catalog = load_static_catalog(notice_root)
-        role = program_roles.get(relative, 'tool')
-        detected.setdefault(role, set())
-        found, problems = static_code(path.read_bytes(), relative, static_catalog, static_roots)
+        data = path.read_bytes()
+        found, problems = static_code(data, relative, static_catalog, static_roots, bundled)
         static_problems.extend(problems)
-        names = static_components.setdefault(relative, set())
+        if bundled:
+            identity = {k.lower(): v for k, v in static_catalog['prebuilt'].items()}.get(path.name.lower())
+            if identity is not None:
+                if hashlib.sha256(data).hexdigest() not in identity['sha256']:
+                    static_problems.append(f'{relative}: differs from the catalogued prebuilt binary '
+                                           f'({identity["release"]}); review its bundled code')
+                for name in sorted(set(identity.get('components', [])) - {n for n, _ in found}):
+                    static_problems.append(f'{relative}: catalogued bundled component {name} not detected '
+                                           '(stale catalogue or evidence no longer visible)')
+        else:
+            role = program_roles.get(relative, 'tool')
+            detected.setdefault(role, set()).update(n for n, _ in found)
         for name, entry in found:
-            detected[role].add(name)
             for notice in entry['notices']:
                 try:
                     select(notice)
@@ -477,6 +530,7 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
                         static_problems.append(f'{relative}: {name} notice {notice} differs from the reviewed '
                                                f'upstream text ({expected})')
                 names.add(notice)
+        return names
 
     if products.get('gx_library'):
         # fmt is linked into the native graphics module. A source build may
@@ -500,13 +554,15 @@ def collect(*, stage: Path, engine: Path, title: Path, products: dict,
             linked_runtimes[relative] = runtimes
         if relative in project_files:
             if kind == 'binary':
-                static_scan(path, relative)
+                static_components[relative] = static_scan(path, relative)
             components = sorted(selected)
         elif kind == 'binary':
             component = LIBRARIES.get(library_name(path.name))
             if not component:
                 raise NoticeError('No notice entry for staged binary: ' + relative)
-            select(component); components = [component] + sorted(runtimes - {component})
+            select(component)
+            bundled = static_scan(path, relative, bundled=True) - {component}
+            components = [component] + sorted((runtimes | bundled) - {component})
         elif kind == 'font':
             component = FONT_SETS.get(path.name)
             if not component or ui is None or not same_file(path, ui / 'assets/common/fonts' / path.name):

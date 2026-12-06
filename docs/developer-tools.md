@@ -194,7 +194,15 @@ graphics program is no longer detected (a stale catalogue or a stripped
 symbol table) and carries no `optional` reason. When a new library is linked,
 add its upstream licence under `LICENSES/third-party/`, record it in
 `SOURCES.json`, and add a component with evidence, source pins and roles.
-Prebuilt DLLs are covered by their own entries, not by this gate.
+Not being able to look also refuses: a PE the scan cannot read, a project
+program without a COFF symbol table, an empty catalogue section, or a program
+role whose file is not staged. Staged prebuilt and packaged DLLs are scanned by
+markers under the same rule: a family found in one needs a component with the
+`bundled` role bound to that file name, and a DLL listed under `prebuilt` must
+match a catalogued SHA-256 (the release it came from is recorded) and show
+every listed component, so the Dawn DLL needs its Abseil, SPIRV-Tools and
+SPIRV-Headers texts and SDL3.dll its hidapi texts. Linux (ELF) and macOS
+(Mach-O) binaries are outside this gate.
 Release packaging requires all four native tools; the staging helper also
 supports a source-only bundle while builds are being prepared.
 

@@ -105,7 +105,12 @@
     "files": [
       "SDL3/LICENSE.txt"
     ],
-    "distribution": "MSYS2 mingw64 packaged notices"
+    "release": "https://github.com/encounter/sdl3-build/releases/download/v3.4.10/SDL3-windows-amd64.tar.gz",
+    "release_sha256": "5a641c2355b4cf3e710662f1b29d1255448ca55d9f34f1c62cd29668eaa3aabb",
+    "binary_sha256": {
+      "SDL3.dll": "38c9583844842c7a78cb4d0893c36eae332c43554077eff38482f9936e20f767"
+    },
+    "note": "Windows SDL3.dll is bin/SDL3.dll of this release; the text equals the release's licenses/SDL3/LICENSE.txt and upstream SDL release-3.4.10 LICENSE.txt."
   },
   "SQLite": {
     "repository": "https://sqlite.org/copyright.html",
@@ -160,7 +165,13 @@
     "abseil-cpp/LICENSE": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747",
     "aurora/LICENSE": "40c03cee04cda570d1029b85b6c2ee7ba78431ab1a754b9d912091d73b8ecb18",
     "magic_enum/LICENSE": "1ee81e59041aff1a450c5189b85cff4d9e333ebb37e6811048dd0378e56acd13",
-    "xxHash/LICENSE": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a"
+    "xxHash/LICENSE": "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+    "SPIRV-Tools/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "SPIRV-Headers/LICENSE": "ea43b1de38a6f90c488800d66dec1ed671e68cda530266bc96951fb5b6307613",
+    "hidapi/LICENSE.txt": "7d3b087c34f35d4d538e3bcddd1ff8f66e92f9ef336881999482800ddf840913",
+    "hidapi/LICENSE-bsd.txt": "30eb1bef29b46f8ba7ab8b416035dbd93cb034a45481dd97815b944284582cd2",
+    "hidapi/LICENSE-gpl3.txt": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "hidapi/LICENSE-orig.txt": "fb5436aa63d1b71a8dfbf74ecaf1a5b4e1ec4df7f80074d11fec99284f69ca5f"
   },
   "Microsoft-VC-Runtime": {
     "url": "https://visualstudio.microsoft.com/wp-content/uploads/2021/09/Visual-C-Runtime-2015-2022-License-1.docx",
@@ -244,7 +255,8 @@
       "abseil-cpp/LICENSE": "ccd61dcfe3dbcdf77a72794d7794b1e112a39e0b"
     },
     "note": "Apache-2.0; the tag has no NOTICE file.",
-    "covers": "Abseil 20240722.0 (lts_20240722) linked statically into the native graphics module through Aurora"
+    "covers": "Abseil 20240722.0 (lts_20240722) linked statically into the native graphics module through Aurora; Abseil inside the prebuilt webgpu_dawn.dll",
+    "also": "Byte-identical (blob ccd61dcf) to chromium/src/third_party/abseil-cpp a09ceefd500400d44708586515203b7804b73760 LICENSE, the Abseil inside the prebuilt webgpu_dawn.dll (Dawn 266c1cf8 DEPS)"
   },
   "aurora": {
     "files": [
@@ -289,5 +301,61 @@
       "xxHash/LICENSE": "e4c5da7234eca7baad9a46f0b144e49ccad2e500"
     },
     "covers": "xxHash 0.8.3 linked statically into the native graphics module (Aurora's pinned source fallback)"
+  },
+  "SPIRV-Tools": {
+    "files": [
+      "SPIRV-Tools/LICENSE"
+    ],
+    "repository": "https://github.com/KhronosGroup/SPIRV-Tools",
+    "commit": "12a6f05b92753f1cbbbc9e13612adc4c7b1c0c72",
+    "paths": {
+      "SPIRV-Tools/LICENSE": "LICENSE"
+    },
+    "blobs": {
+      "SPIRV-Tools/LICENSE": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    "note": "Apache-2.0; no NOTICE file at this commit. Commit from Dawn 266c1cf8 DEPS (third_party/spirv-tools/src), confirmed by the version string in webgpu_dawn.dll.",
+    "covers": "SPIRV-Tools inside the prebuilt webgpu_dawn.dll (encounter/dawn v20260618.032059)"
+  },
+  "SPIRV-Headers": {
+    "files": [
+      "SPIRV-Headers/LICENSE"
+    ],
+    "repository": "https://github.com/KhronosGroup/SPIRV-Headers",
+    "commit": "1e770e7de8373a8dd49f23416cf7ca4001d01040",
+    "paths": {
+      "SPIRV-Headers/LICENSE": "LICENSE"
+    },
+    "blobs": {
+      "SPIRV-Headers/LICENSE": "a63e9c620ee123267192113ab0be3814782ba909"
+    },
+    "note": "Commit from Dawn 266c1cf8 DEPS (third_party/spirv-headers/src). The LICENSE covers all files including the grammar JSON.",
+    "covers": "SPIR-V grammar tables generated from SPIRV-Headers inside the prebuilt webgpu_dawn.dll"
+  },
+  "hidapi": {
+    "files": [
+      "hidapi/LICENSE.txt",
+      "hidapi/LICENSE-bsd.txt",
+      "hidapi/LICENSE-gpl3.txt",
+      "hidapi/LICENSE-orig.txt"
+    ],
+    "repository": "https://github.com/libsdl-org/SDL",
+    "tag": "release-3.4.10",
+    "commit": "8e37db5e797b6167f3a00d697d816a684bd259c7",
+    "version": "hidapi 0.14.0 (src/hidapi/VERSION)",
+    "paths": {
+      "hidapi/LICENSE.txt": "src/hidapi/LICENSE.txt",
+      "hidapi/LICENSE-bsd.txt": "src/hidapi/LICENSE-bsd.txt",
+      "hidapi/LICENSE-gpl3.txt": "src/hidapi/LICENSE-gpl3.txt",
+      "hidapi/LICENSE-orig.txt": "src/hidapi/LICENSE-orig.txt"
+    },
+    "blobs": {
+      "hidapi/LICENSE.txt": "e1676d4c42d6d58af863c64fbe02e88186f6cae3",
+      "hidapi/LICENSE-bsd.txt": "538cdf95cf63e6f8fab8e9c4c7222a35357b4ce1",
+      "hidapi/LICENSE-gpl3.txt": "94a9ed024d3859793618152ea559a168bbcbb5e2",
+      "hidapi/LICENSE-orig.txt": "e3f33808299600e580b63aee36a0eb18daaae916"
+    },
+    "note": "The licence files SDL 3.4.10 ships for its bundled hidapi (GPLv3, BSD-style or original HIDAPI licence, the licensee's choice).",
+    "covers": "hidapi inside the prebuilt SDL3.dll (encounter/sdl3-build v3.4.10)"
   }
 }

@@ -33,7 +33,12 @@ class NoticeFixture(unittest.TestCase):
             'SDL3': {'file':'SDL.txt'}, 'Lato': {'file':'Lato.txt'},
             'notice_sha256': {'SDL.txt':hashlib.sha256(b'SDL notice').hexdigest(),
                               'Lato.txt':hashlib.sha256(b'OFL notice').hexdigest()}}).encode())
-        self.write(self.stage/'Game.exe', b'MZproject fixture')
+        self.write(self.stage/'Game.exe', coff_pe(body=b'project fixture', symbols=[('main', 1, 2)]))
+        # Minimal static-code catalogue; StaticCodeGate and RealStaticCatalog replace it.
+        self.write(self.engine/'LICENSES/third-party'/notices.STATIC_CODE, json.dumps({
+            'families': {'fixture-lib': {'symbols': ['^fixture_lib_']}},
+            'components': {'fixture-lib-1': {'families': ['fixture-lib'], 'roles': ['gx'], 'notices': ['recomp-ui']}},
+        }).encode())
         self.products = {'source_roots':[str(self.engine)], 'consumer':{},
                          'providers':{'recomp-ui':{'path':str(self.ui)}}}
 
@@ -48,9 +53,8 @@ class NoticeFixture(unittest.TestCase):
 
     @staticmethod
     def pe(linker, *contents):
-        """Minimal PE image: DOS stub, PE signature, COFF header, optional-header start."""
-        dos = b'MZ' + bytes(58) + (64).to_bytes(4,'little')
-        return dos + b'PE\0\0' + bytes(20) + b'\x0b\x02' + bytes([linker,45]) + bytes(32) + b''.join(contents)
+        """PE image with the given linker version, contents and a one-symbol COFF table."""
+        return coff_pe(linker=linker, body=b''.join(contents), symbols=[('main', 1, 2)])
 
     def use_real_catalog(self):
         real = Path(__file__).parents[1]/'LICENSES/third-party'
@@ -64,7 +68,7 @@ class NoticeFixture(unittest.TestCase):
 
 class NoticeCatalog(NoticeFixture):
     def test_only_staged_dependencies_are_selected(self):
-        self.write(self.stage/'SDL3.dll', b'MZSDL fixture')
+        self.write(self.stage/'SDL3.dll', coff_pe(body=b'SDL fixture'))
         self.write(self.stage/'assets/fonts/LatoLatin-Regular.ttf', self.font)
         receipt = self.collect()
         self.assertIn('SDL3',receipt['dependencies'])
@@ -111,8 +115,8 @@ class NoticeCatalog(NoticeFixture):
         names = ('SOURCES.json','DirectXShaderCompiler-LICENSE.txt','DirectXShaderCompiler-dxil-LICENSE-MS.txt')
         for name in names:
             self.write(self.engine/'LICENSES/third-party'/name,(real/name).read_bytes())
-        self.write(self.stage/'dxil.dll',b'MZdxil fixture')
-        self.write(self.stage/'dxcompiler.dll',b'MZdxcompiler fixture')
+        self.write(self.stage/'dxil.dll',coff_pe(body=b'dxil fixture'))
+        self.write(self.stage/'dxcompiler.dll',coff_pe(body=b'dxcompiler fixture'))
         receipt = self.collect()
         by_path = {a['path']:a['components'] for a in receipt['artifacts']}
         self.assertEqual(by_path['dxil.dll'],['DirectXShaderCompiler-dxil'])
@@ -148,14 +152,14 @@ class NoticeCatalog(NoticeFixture):
         crt = b'Mingw-w64 runtime failure:\n', b'GCC: (Rev1, Built by MSYS2 project) 15.2.0'
         self.write(self.stage/'Game.exe',self.pe(2,*crt))
         self.write(self.stage/'zlib1.dll',self.pe(2,*crt))
-        self.write(self.stage/'SDL3.dll',self.pe(14,b'MSVC-linked fixture'))
+        self.write(self.stage/'vcruntime140.dll',self.pe(14,b'MSVC-linked fixture'))
         receipt = self.collect()
         by_path = {a['path']:a['components'] for a in receipt['artifacts']}
         self.assertIn('MinGW-w64-runtime',receipt['dependencies'])
         self.assertIn('MinGW-w64-runtime',by_path['Game.exe'])
         self.assertIn('gcc-runtime',by_path['Game.exe'])
         self.assertEqual(by_path['zlib1.dll'],['zlib','MinGW-w64-runtime','gcc-runtime'])
-        self.assertEqual(by_path['SDL3.dll'],['SDL3'])
+        self.assertEqual(by_path['vcruntime140.dll'],['Microsoft-VC-Runtime'])
         entry = catalog['MinGW-w64-runtime']
         self.assertEqual(entry['commit'],'40ab95d18df4cce9c283bf2de275dd32b6ef0e6b')
         staged = self.stage/'LICENSES/MinGW-w64-runtime'
@@ -278,7 +282,7 @@ class StaticCodeGate(NoticeFixture):
         super().setUp()
         self.write(self.engine/'LICENSES/third-party/Foo.txt', self.FOO)
         self.write(self.engine/'LICENSES/third-party/SOURCES.json', json.dumps({
-            'SDL3': {'file':'SDL.txt'}, 'Foo': {'file':'Foo.txt'},
+            'SDL3': {'file':'SDL.txt'}, 'zlib': {'file':'SDL.txt'}, 'Foo': {'file':'Foo.txt'},
             'notice_sha256': {'SDL.txt':hashlib.sha256(b'SDL notice').hexdigest(),
                               'Foo.txt':hashlib.sha256(self.FOO).hexdigest()}}).encode())
         self.write(self.ui/'foo.h', b'#define FOO_VERSION "1.0"\r\n')
@@ -286,6 +290,7 @@ class StaticCodeGate(NoticeFixture):
             'families': {
                 'libfoo': {'symbols': ['^foo_'], 'markers': ['libfoo banner']},
                 'suspicious': {'symbols': ['^bar_']},
+                'graphics-only': {'symbols': ['^gfxonly_']},
             },
             'components': {
                 'libfoo-1.0': {'families': ['libfoo'], 'roles': ['native'],
@@ -293,6 +298,8 @@ class StaticCodeGate(NoticeFixture):
                                'absent': [{'symbol': '^foo_docking_'}],
                                'source': [{'path': 'provider:recomp-ui:foo.h', 'contains': '#define FOO_VERSION "1.0"\n'}],
                                'notices': ['Foo']},
+                'graphics-only-1': {'families': ['graphics-only'], 'roles': ['gx'], 'notices': ['Foo'],
+                                    'optional': 'keeps the fixture catalogue non-empty'},
             },
         }
         self.save_static()
@@ -327,8 +334,8 @@ class StaticCodeGate(NoticeFixture):
         self.assertEqual((self.stage/'LICENSES/Foo/Foo.txt').read_bytes(), self.FOO)
         notices.verify(self.stage, receipt)
 
-    def test_family_found_by_marker_in_a_stripped_program(self):
-        self.program(body=b'libfoo banner\0libfoo 1.0\0')
+    def test_family_found_by_marker_alone(self):
+        self.program(body=b'libfoo banner\0libfoo 1.0\0', symbols=[('main', 1, 2)])
         self.assertIn('Foo', self.collect()['dependencies'])
 
     def test_evidence_without_its_notice_refuses_and_names_program_and_family(self):
@@ -387,7 +394,7 @@ class StaticCodeGate(NoticeFixture):
 
     def test_role_expectation_refuses_a_stale_catalogue_unless_optional(self):
         self.roles = {'Game.exe': 'native'}
-        self.program(body=b'no third-party code')
+        self.program(body=b'no third-party code', symbols=[('main', 1, 2)])
         self.refused('native program: catalogued component libfoo-1.0 not detected')
         self.static['components']['libfoo-1.0']['optional'] = 'only in debug builds'
         self.save_static()
@@ -403,7 +410,8 @@ class StaticCodeGate(NoticeFixture):
                                (lambda c: c['components']['libfoo-1.0'].update(families=['nope']), 'unknown family'),
                                (lambda c: c['components']['libfoo-1.0'].pop('roles'), 'needs roles'),
                                (lambda c: c['components']['libfoo-1.0'].update(evidence=[{}]), 'one symbol or marker'),
-                               (lambda c: c['families'].update(empty={}), 'no usable evidence')):
+                               (lambda c: c['families'].update(empty={}), 'no usable evidence'),
+                               (lambda c: c['families'].update(typo={'symbols': ['^typo_'], 'marker': ['typo']}), 'no usable evidence')):
             self.setUp()
             change(self.static); self.save_static(); self.program(body=b'x')
             self.refused(needle)
@@ -422,10 +430,124 @@ class StaticCodeGate(NoticeFixture):
         self.write(self.ui/'LICENSE', b'UI notice\r\n')  # same text, CRLF checkout
         self.collect()
 
-    def test_non_pe_programs_are_outside_the_gate(self):
-        self.write(self.stage/'Game.exe', b'MZproject fixture')
+    def test_elf_programs_are_outside_the_gate(self):
+        self.write(self.stage/'Game.exe', b'\x7fELF project fixture')
         self.roles = {'Game.exe': 'native'}
         self.collect()
+
+    # Fail-open sweep: "could not look" must never read as "nothing found".
+    def test_unreadable_program_refuses(self):
+        self.write(self.stage/'Game.exe', b'MZ not a PE image')  # MZ stub without a PE header
+        self.refused('Game.exe: cannot read program for the static code scan')
+        self.write(self.stage/'Game.exe', b'MZproject fixture')
+        with patch.object(notices, 'pe_static_view', return_value=None):
+            self.program(body=b'x', symbols=[('main', 1, 2)])
+            self.refused('Game.exe: cannot read program for the static code scan')
+
+    def test_unreadable_bundled_dll_refuses(self):
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        self.write(self.stage/'SDL3.dll', b'MZ truncated')
+        self.refused('SDL3.dll: cannot read program for the static code scan')
+
+    def test_program_without_symbol_table_refuses(self):
+        self.program(body=b'libfoo 1.0\0libfoo banner\0')
+        self.refused('Game.exe: no COFF symbol table, so 2 symbol-only families (for example graphics-only, suspicious)')
+
+    def test_empty_catalogue_sections_refuse(self):
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        for section in ('families', 'components'):
+            self.setUp()
+            self.static[section] = {}
+            if section == 'families':
+                self.static['components'] = {}
+            self.save_static(); self.program(body=b'x', symbols=[('main', 1, 2)])
+            self.refused('needs families and components')
+
+    def test_role_without_a_staged_program_refuses(self):
+        self.program(body=b'libfoo 1.0\0', symbols=[('foo_decode_block', 1, 2)])
+        self.roles = {'Game.exe': 'native', 'gcnllr-native-gx.dll': 'gx'}
+        with self.assertRaisesRegex(notices.NoticeError, 'role gx is not a staged project file: gcnllr-native-gx.dll'):
+            self.collect()
+        self.roles = {'Other.exe': 'native'}
+        with self.assertRaisesRegex(notices.NoticeError, 'role native is not a staged project file: Other.exe'):
+            self.collect()
+
+    def test_project_program_without_a_role_refuses_when_roles_are_given(self):
+        self.program(body=b'libfoo 1.0\0', symbols=[('foo_decode_block', 1, 2)])
+        self.write(self.stage/'Tool.exe', coff_pe(symbols=[('main', 1, 2)]))
+        with patch.object(notices,'dependency_sources',return_value={'recomp-ui':[self.ui/'LICENSE']}):
+            with self.assertRaisesRegex(notices.NoticeError, 'Project files without a program role: Tool.exe'):
+                notices.collect(stage=self.stage,engine=self.engine,title=self.title,products=self.products,
+                                project_files={'Game.exe','Tool.exe'},provenance={},
+                                program_roles={'Game.exe': 'native'})
+
+    # Prebuilt and packaged DLLs: the same evidence rule, bound to the file name.
+    def bundled_catalogue(self):
+        self.static['families']['libbar'] = {'markers': ['libbar internal'], 'wide_markers': ['Bar wide message']}
+        self.static['components']['sdl-libbar'] = {'families': ['libbar'], 'roles': ['bundled'],
+                                                   'binaries': ['SDL3.dll'], 'notices': ['Foo']}
+        self.save_static()
+
+    def test_bundled_dll_family_requires_its_notice(self):
+        self.bundled_catalogue()
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        self.write(self.stage/'SDL3.dll', coff_pe(body='Bar wide message'.encode('utf-16-le')))
+        receipt = self.collect()
+        by_path = {a['path']:a['components'] for a in receipt['artifacts']}
+        self.assertEqual(by_path['SDL3.dll'], ['SDL3', 'Foo'])
+        self.assertNotIn('Foo', by_path['Game.exe'])
+        shutil.rmtree(self.stage/'LICENSES')
+        (self.engine/'LICENSES/third-party/Foo.txt').write_bytes(b'changed')
+        self.refused('SDL3.dll: sdl-libbar (libbar) has no usable notice Foo')
+
+    def test_bundled_family_in_another_dll_or_a_project_program_refuses(self):
+        self.bundled_catalogue()
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        self.write(self.stage/'zlib1.dll', coff_pe(body=b'libbar internal'))
+        self.refused('zlib1.dll: contains libbar code')
+        (self.stage/'zlib1.dll').unlink()
+        self.program(body=b'libbar internal', symbols=[('main', 1, 2)])
+        self.refused('Game.exe: contains libbar code')
+
+    def test_catalogued_prebuilt_identity_and_components(self):
+        self.bundled_catalogue()
+        image = coff_pe(body=b'libbar internal')
+        self.static['prebuilt'] = {'sdl3.dll': {'release': 'https://example.invalid/sdl.tar.gz',
+                                                'sha256': [hashlib.sha256(image).hexdigest()],
+                                                'components': ['sdl-libbar']}}
+        self.save_static()
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        self.write(self.stage/'SDL3.dll', image)
+        self.collect()
+        shutil.rmtree(self.stage/'LICENSES')
+        self.write(self.stage/'SDL3.dll', image + b'\0')
+        self.refused('SDL3.dll: differs from the catalogued prebuilt binary (https://example.invalid/sdl.tar.gz)')
+        other = coff_pe(body=b'no bundled code')
+        self.static['prebuilt']['sdl3.dll']['sha256'] = [hashlib.sha256(other).hexdigest()]
+        self.save_static()
+        self.write(self.stage/'SDL3.dll', other)
+        self.refused('SDL3.dll: catalogued bundled component sdl-libbar not detected')
+
+    def test_malformed_bundled_catalogue_refuses(self):
+        self.program(body=b'x', symbols=[('main', 1, 2)])
+        cases = (({'families': ['libfoo'], 'roles': ['bundled'], 'notices': ['Foo']}, 'needs only the bundled role'),
+                 ({'families': ['libfoo'], 'roles': ['bundled', 'native'], 'binaries': ['a.dll'], 'notices': ['Foo']},
+                  'needs only the bundled role'),
+                 ({'families': ['libfoo'], 'roles': ['native'], 'binaries': ['a.dll'], 'notices': ['Foo']},
+                  'needs only the bundled role'))
+        for entry, needle in cases:
+            self.setUp(); self.program(body=b'x', symbols=[('main', 1, 2)])
+            self.static['components']['x'] = entry; self.save_static()
+            self.refused(needle)
+        for prebuilt, needle in (({'a.dll': {'release': 'u', 'components': []}}, 'needs sha256, release'),
+                                 ({'a.dll': {'sha256': ['0'], 'components': []}}, 'needs sha256, release'),
+                                 ({'a.dll': {'sha256': ['0'], 'release': 'u', 'components': ['nope']}}, 'known components'),
+                                 ({'a.dll': {'sha256': ['0'], 'release': 'u', 'components': ['libfoo-1.0']}},
+                                  'not bound to its binary'),
+                                 ([], 'prebuilt section must be an object')):
+            self.setUp(); self.program(body=b'x', symbols=[('main', 1, 2)])
+            self.static['prebuilt'] = prebuilt; self.save_static()
+            self.refused(needle)
 
 
 # Example evidence for each real catalogued family; a family missing here fails
@@ -439,9 +561,9 @@ REAL_FAMILY_EVIDENCE = {
     'xxhash': ['XXH3_64bits'], 'mbedtls': ['mbedtls_aes_crypt_cbc'], 'tiny-aes-c': ['AES_ECB_decrypt'],
     'freetype': ['FT_Init_FreeType'], 'abseil': ['_ZN4absl12lts_2024072213hash_internal10CityHash32Ev'],
     'magic_enum': ['_ZN10magic_enum6detail6namesEv'], 'aurora': ['_ZN6aurora10g_gameNameE'],
-    'dawn-cpp': ['_ZN4wgpu11AdapterInfo11FreeMembersEv'], 'zlib-static': ['inflateInit2_'],
-    'libpng-static': ['png_create_read_struct'], 'zstd-static': ['ZSTD_decompressStream'],
-    'bzip2-static': ['BZ2_bzDecompress'], 'sqlite-static': ['sqlite3_open_v2'], 'SDL-static': ['SDL_Init'],
+    'dawn-cpp': ['_ZN4wgpu11AdapterInfo11FreeMembersEv'], 'zlib': ['inflateInit2_'],
+    'libpng': ['png_create_read_struct'], 'zstd': ['ZSTD_decompressStream'],
+    'bzip2': ['BZ2_bzDecompress'], 'sqlite': ['sqlite3_open_v2'], 'SDL': ['SDL_Init'],
     'lua': ['lua_pcallk'], 'nlohmann-json': ['_ZN8nlohmann6detail5lexerEv'], 'tomlplusplus': ['_ZN4toml2v35parseEv'],
     'spdlog': ['_ZN6spdlog4infoEv'], 'miniz': ['mz_inflateInit'], 'minizip': ['unzOpen64'],
     'lz4': ['LZ4_decompress_safe'], 'lzo': ['lzo1x_decompress'], 'liblzma': ['lzma_code'],
@@ -458,6 +580,7 @@ REAL_FAMILY_EVIDENCE = {
     'libiconv': ['libiconv_open'], 'libjpeg': ['jpeg_read_header'], 'libwebp': ['WebPDecodeRGBA'],
     'protobuf': ['_ZN6google8protobuf7MessageC1Ev'], 'googletest': ['_ZN7testing4TestC1Ev'],
     'rcheevos': ['rc_client_create'], 'tinygltf': ['_ZN8tinygltf11TinyGLTFC1Ev'],
+    'spirv-headers': [b'SPV_AMD_shader_ballot'],
 }
 # Evidence a real component asks for beyond its family (symbols and bytes).
 REAL_COMPONENT_EVIDENCE = {
@@ -469,6 +592,8 @@ REAL_COMPONENT_EVIDENCE = {
                                     b'\x001.91.9b\x00'),
     'fmt-12.1.0': (['_ZN3fmt3v1211assert_failEv'], b''),
     'abseil-20240722.0': (['_ZN4absl12lts_2024072213hash_internal10CityHash32Ev'], b''),
+    'dawn-abseil-a09ceefd': ([], b'?$Hash@_K@hash_internal@absl@@'),
+    'dawn-spirv-tools-12a6f05b': ([], b'SPIRV-Tools v2026.2 12a6f05b92753f1cbbbc9e13612adc4c7b1c0c72'),
 }
 PROJECT_SOURCE_NOTICES = {'Dear-ImGui', 'fmt', 'mbedTLS', 'tiny-aes-c'}
 
@@ -482,7 +607,8 @@ class RealStaticCatalog(NoticeFixture):
         self.static = notices.load_static_catalog(self.real)
 
     def test_catalogued_texts_are_pinned_to_their_upstream_blobs(self):
-        for component in ('stb','tinyfiledialogs','FreeType','abseil-cpp','aurora','magic_enum','xxHash'):
+        for component in ('stb','tinyfiledialogs','FreeType','abseil-cpp','aurora','magic_enum','xxHash',
+                          'SPIRV-Tools','SPIRV-Headers','hidapi'):
             entry = self.catalog[component]
             self.assertTrue(entry['repository'].startswith('https://'))
             self.assertTrue(entry.get('commit'))
@@ -506,26 +632,33 @@ class RealStaticCatalog(NoticeFixture):
     def test_every_real_family_has_test_evidence(self):
         self.assertEqual(set(REAL_FAMILY_EVIDENCE), set(self.static['families']))
 
-    def scan(self, symbols, body=b''):
-        data = coff_pe(body=body, symbols=[(s, 1, 2) for s in symbols])
+    def image(self, evidence, body=b''):
+        """PE with str evidence as defined symbols and bytes evidence in its data."""
+        return coff_pe(body=body + b'\0'.join(e for e in evidence if isinstance(e, bytes)),
+                       symbols=[(s, 1, 2) for s in evidence if isinstance(s, str)] or [('main', 1, 2)])
+
+    def scan(self, evidence, body=b'', relative='Game.exe', bundled=False):
         with patch.object(notices, '_source_holds', return_value=True):
-            return notices.static_code(data, 'Game.exe', self.static, {})
+            return notices.static_code(self.image(evidence, body), relative, self.static, {}, bundled)
 
     def test_each_present_family_requires_its_reviewed_notice(self):
         covered = set()
         for name, entry in self.static['components'].items():
             symbols, body = REAL_COMPONENT_EVIDENCE.get(name, ([], b''))
             family = entry['families'][0]
-            found, problems = self.scan([*REAL_FAMILY_EVIDENCE[family], *symbols], body)
+            bundled = notices.BUNDLED in entry['roles']
+            relative = entry['binaries'][0] if bundled else 'Game.exe'
+            found, problems = self.scan([*REAL_FAMILY_EVIDENCE[family], *symbols], body, relative, bundled)
             self.assertEqual(problems, [], name)
             self.assertIn(name, {n for n, _ in found}, name)
             covered.update(entry['families'])
+            if bundled:
+                continue  # the staged flow for bundled DLLs is StaticCodeGate's, with fixture identities
             # Project source notices (Dear ImGui, mbedTLS, ...) are not in this fixture;
             # their refusal is test_source_notice_components_refuse_without_their_texts.
             if any(set(e['notices']) & (PROJECT_SOURCE_NOTICES - set(self.catalog)) for _, e in found):
                 continue
-            self.write(self.stage/'Game.exe', coff_pe(body=body, symbols=[(s, 1, 2) for s in
-                                                                            [*REAL_FAMILY_EVIDENCE[family], *symbols]]))
+            self.write(self.stage/'Game.exe', self.image([*REAL_FAMILY_EVIDENCE[family], *symbols], body))
             with patch.object(notices, '_source_holds', return_value=True):
                 receipt = self.collect()
             for notice in entry['notices']:
@@ -540,7 +673,8 @@ class RealStaticCatalog(NoticeFixture):
         self.assertEqual(covered, {f for e in self.static['components'].values() for f in e['families']})
 
     def test_families_without_a_component_refuse(self):
-        reviewed = {f for e in self.static['components'].values() for f in e['families']}
+        reviewed = {f for e in self.static['components'].values() if notices.BUNDLED not in e['roles']
+                    for f in e['families']}
         unknown = sorted(set(self.static['families']) - reviewed)
         self.assertGreater(len(unknown), 40)
         for family in unknown:
@@ -554,8 +688,7 @@ class RealStaticCatalog(NoticeFixture):
             if not missing:
                 continue
             symbols, body = REAL_COMPONENT_EVIDENCE.get(name, ([], b''))
-            self.write(self.stage/'Game.exe', coff_pe(body=body, symbols=[(s, 1, 2) for s in
-                                                                            [*REAL_FAMILY_EVIDENCE[entry['families'][0]], *symbols]]))
+            self.write(self.stage/'Game.exe', self.image([*REAL_FAMILY_EVIDENCE[entry['families'][0]], *symbols], body))
             with patch.object(notices, '_source_holds', return_value=True):
                 with self.assertRaisesRegex(notices.NoticeError, f'{name} .* has no usable notice'):
                     self.collect()
