@@ -210,6 +210,7 @@ def main(argv=None):
             exe = copy_file(args.native_exe, runtime / name)
             gx = copy_file(args.gx_library, resources / args.gx_library.name)
             project_payloads = {exe.relative_to(stage).as_posix(), gx.relative_to(stage).as_posix()}
+            program_roles = {exe.relative_to(stage).as_posix(): "native", gx.relative_to(stage).as_posix(): "gx"}
             assets = path(products.get("assets", "bin/assets")); copy_tree(assets, resources / "assets")
             payload = dict(product["package"])
             require(set(payload)-{"DisableHomeMenu"} in ({"Nand", "Boot", "Uid", "Gid", "Ios"}, {"Import", "Boot", "Uid", "Gid", "Ios"}), "Invalid consumer package fields")
@@ -253,6 +254,7 @@ def main(argv=None):
                 seeds = [Path(p) for p in staged if Path(p).suffix.lower() in (".exe", ".dll")]
             runtime = stage / "bin"
             project_payloads = {p.relative_to(stage).as_posix() for p in seeds}
+            program_roles = {name: "tool" for name in project_payloads}
         copy_file(readme, stage / "README.md"); copy_tree(licenses, stage / "LICENSES")
         # Product READMEs use the same relative links as their source docs.
         for document in sorted((repo / "docs").glob("*.md")):
@@ -277,7 +279,7 @@ def main(argv=None):
                 run([tool("codesign"), "--force", "--deep", "--sign", "-", str(app)])
                 run([tool("codesign"), "--verify", "--deep", "--strict", str(app)])
         notices = collect_licenses.collect(stage=stage,engine=engine,title=repo,products=products,
-            project_files=project_payloads,provenance=provenance,build_dir=build)
+            project_files=project_payloads,provenance=provenance,build_dir=build,program_roles=program_roles)
         (stage/'PACKAGE-RECEIPT.json').write_text(json.dumps(provenance,indent=2)+'\n',encoding='utf-8')
         collect_licenses.verify(stage,notices)
         report = archive(stage, artifact, args.platform,path_policy=path_policy)
