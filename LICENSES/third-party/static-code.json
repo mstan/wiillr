@@ -1,0 +1,267 @@
+{
+  "about": "Third-party code compiled into the Windows PE programs this project builds (the native program and the native graphics module), found by evidence and fail-closed. Port of ndsrecomp tools/nds_tools/static_notices.py (dc1d795b). A family is present in a program when one of its symbol patterns matches a defined COFF symbol that is not an import thunk (a symbol X with an __imp_X entry), or one of its marker patterns matches the image bytes outside the import name tables and the COFF symbol/string table. Every present family needs a component of that family whose evidence holds, whose absent patterns do not match and whose source checks hold; its notices name package components (catalogued in SOURCES.json, or the project's own source notices) and text_lf_sha256 pins the LF-folded SHA-256 of a source notice. Families without a component are known library markers: their presence refuses packaging until a component is reviewed. A component whose roles include a program role present in the package must be detected in a program of that role, unless it carries an optional reason. Source paths: engine:<path> is the compiled engine checkout, provider:<name>:<path> a provider checkout. Patterns are Python regular expressions (markers over bytes, latin-1); wide_markers are literal UTF-16LE texts. A project program without a COFF symbol table, or a PE the scan cannot read, refuses. Staged prebuilt and packaged DLLs are scanned by markers too: a family found there needs a component with the bundled role bound to that file name (binaries). A DLL named in prebuilt must have one of the catalogued SHA-256 identities and show every listed component.",
+  "families": {
+    "tinyfiledialogs": {"symbols": ["^tinyfd_"], "markers": ["tiny file dialogs"]},
+    "stb_image": {"symbols": ["^stbi__", "^stbi_(?:load|info)_"]},
+    "stb_image_write": {"symbols": ["^stbiw__", "^stbi_write_"]},
+    "stb_truetype": {"symbols": ["^(?:_ZL\\d+|_ZN5ImStbL?\\d+)?stbtt_"]},
+    "stb_rect_pack": {"symbols": ["^(?:_ZL\\d+|_ZN5ImStbL?\\d+)?stbrp_"]},
+    "stb_textedit": {"symbols": ["stb_textedit_"]},
+    "imgui": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?5ImGui\\d", "^_ZNK?\\d+ImDrawList\\d"], "markers": ["Dear ImGui"]},
+    "imgui_freetype": {"symbols": ["ImGuiFreeType"]},
+    "imgui_opengl3_loader": {"symbols": ["^imgl3w"]},
+    "fmt": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?3fmt\\d"]},
+    "xxhash": {"symbols": ["^XXH(?:32|64|3|128)_?"]},
+    "mbedtls": {"symbols": ["^mbedtls_"]},
+    "tiny-aes-c": {"symbols": ["^AES_(?:init_ctx|ECB_|CBC_|CTR_)"]},
+    "freetype": {"symbols": ["^FT_(?:Init_FreeType|New_Face|Load_Glyph|Done_FreeType)$", "^(?:FT|ft)_[A-Za-z]+_"], "markers": ["FT_Init_FreeType"]},
+    "abseil": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?4absl\\d"], "markers": ["@absl@@"]},
+    "magic_enum": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?10magic_enum\\d"]},
+    "aurora": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?6aurora\\d", "^aurora_"]},
+    "dawn-cpp": {"symbols": ["^_Z(?:GV|TV|TI|TS|Z)?NK?4(?:wgpu|dawn)\\d"]},
+    "zlib": {"symbols": ["^(?:inflate|deflate)(?:Init2?_|End|Reset)?$", "^zlibVersion$"], "markers": ["(?:in|de)flate \\d+\\.\\d+(?:\\.\\d+)? Copyright", "zlib-ng"]},
+    "libpng": {"symbols": ["^png_(?:create_read_struct|read_info|get_libpng_ver)$"], "markers": ["libpng version \\d"]},
+    "zstd": {"symbols": ["^ZSTD_(?:compress|decompress|createDCtx|versionNumber)"]},
+    "bzip2": {"symbols": ["^BZ2_bz"], "markers": ["bzip2/libbzip2"]},
+    "sqlite": {"symbols": ["^sqlite3_(?:open|open_v2|prepare_v2|exec|libversion)$"], "markers": ["SQLite format 3"]},
+    "SDL": {"symbols": ["^SDL_(?:Init|CreateWindow|PollEvent|hid_init)$"], "markers": ["SDL_JoystickDriver"]},
+    "lua": {"symbols": ["^lua_pcall", "^luaL_"], "markers": ["Lua \\d\\.\\d"]},
+    "nlohmann-json": {"symbols": ["N8nlohmann"]},
+    "tomlplusplus": {"symbols": ["N4toml"]},
+    "spdlog": {"symbols": ["N6spdlog"]},
+    "miniz": {"symbols": ["^mz_(?:inflate|deflate|zip_)", "^tinfl_", "^tdefl_"]},
+    "minizip": {"symbols": ["^unzOpen", "^zipOpen", "^mz_zip_reader"]},
+    "lz4": {"symbols": ["^LZ4_(?:compress|decompress)"]},
+    "lzo": {"symbols": ["^lzo1x_"]},
+    "liblzma": {"symbols": ["^lzma_"]},
+    "brotli": {"symbols": ["^Brotli"]},
+    "harfbuzz": {"symbols": ["^hb_(?:buffer_create|shape|font_create)"]},
+    "openssl": {"symbols": ["^OPENSSL_init", "^SSL_CTX_new$"], "markers": ["OpenSSL \\d"]},
+    "glad": {"symbols": ["^gladLoad"]},
+    "lodepng": {"symbols": ["lodepng"]},
+    "cjson": {"symbols": ["^cJSON_"]},
+    "picojson": {"symbols": ["N8picojson"]},
+    "pugixml": {"symbols": ["N4pugi"]},
+    "tracy": {"symbols": ["N5tracy", "^___tracy_"], "markers": ["TracyProfiler"]},
+    "boost": {"symbols": ["N5boost"]},
+    "capstone": {"symbols": ["^cs_disasm"]},
+    "glslang": {"symbols": ["N7glslang"]},
+    "spirv-tools": {"symbols": ["N8spvtools", "^spvContext"], "markers": ["@spvtools@@", "SPIRV-Tools v[0-9]"]},
+    "spirv-headers": {"markers": ["SPV_AMD_shader_ballot", "OpTypeCooperativeMatrixKHR"]},
+    "spirv-cross": {"symbols": ["N11spirv_cross"]},
+    "tint": {"symbols": ["N4tint"]},
+    "vulkan-memory-allocator": {"symbols": ["^vma(?:CreateAllocator|Allocate)"]},
+    "rmlui": {"symbols": ["N3Rml"]},
+    "lunasvg": {"symbols": ["N7lunasvg", "^plutovg_"]},
+    "implot": {"symbols": ["N6ImPlot"]},
+    "hidapi": {"symbols": ["^hid_(?:init|open|enumerate)$"], "wide_markers": ["No HID devices with requested VID/PID found in the system.", "Failed to get HID device interface list"]},
+    "libusb": {"symbols": ["^libusb_"]},
+    "curl": {"symbols": ["^curl_easy_"]},
+    "libspng": {"symbols": ["^spng_"]},
+    "ed25519": {"symbols": ["^ed25519_"]},
+    "enet": {"symbols": ["^enet_host_create"]},
+    "cubeb": {"symbols": ["^cubeb_init"]},
+    "libiconv": {"symbols": ["^libiconv"]},
+    "libjpeg": {"symbols": ["^jpeg_(?:CreateDecompress|read_header|std_error)"]},
+    "libwebp": {"symbols": ["^WebPDecode"]},
+    "protobuf": {"symbols": ["N6google8protobuf"]},
+    "googletest": {"symbols": ["N7testing"]},
+    "rcheevos": {"symbols": ["^rc_(?:runtime|client)_"]},
+    "tinygltf": {"symbols": ["N8tinygltf"]}
+  },
+  "components": {
+    "tinyfiledialogs-3.21.3": {
+      "families": ["tinyfiledialogs"],
+      "roles": ["native"],
+      "evidence": [{"marker": "\\x003\\.21\\.3\\x00"}],
+      "source": [{"path": "provider:recomp-ui:src/third_party/tinyfiledialogs.c", "sha256_lf": "08a6f1e82c2dc88e90e21f279ccf75c96ad6ae860e60f5cdbc7c6e0419e35e54"}],
+      "notices": ["tinyfiledialogs"]
+    },
+    "stb_image-2.27": {
+      "families": ["stb_image"],
+      "roles": ["native"],
+      "source": [{"path": "provider:recomp-ui:src/third_party/stb_image.h", "sha256_lf": "91f435e0fc6a620018b878b9859c74dff60d28046f87e649191ad6f35a98c722"}],
+      "notices": ["stb"]
+    },
+    "stb_image_write-1.16": {
+      "families": ["stb_image_write"],
+      "roles": ["native"],
+      "source": [{"path": "provider:recomp-ui:src/third_party/stb_image_write.h", "sha256_lf": "cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05"}],
+      "notices": ["stb"]
+    },
+    "stb_truetype-1.26": {
+      "families": ["stb_truetype"],
+      "roles": ["native"],
+      "evidence": [{"symbol": "^stbtt_"}],
+      "source": [{"path": "provider:recomp-ui:src/third_party/stb_truetype.h", "sha256_lf": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab"}],
+      "notices": ["stb"]
+    },
+    "imgui-1.91.9b-imstb": {
+      "families": ["stb_truetype", "stb_rect_pack", "stb_textedit"],
+      "roles": ["native"],
+      "evidence": [{"symbol": "^_ZN5ImStb"}],
+      "absent": [{"symbol": "^_ZN5ImGui\\d+Dock"}],
+      "source": [
+        {"path": "provider:recomp-ui:src/third_party/imgui/imstb_truetype.h", "sha256_lf": "87f08919ae8e7223451d0e9d06b62829075d3e920c9e6ad436db9d7e7427ffce"},
+        {"path": "provider:recomp-ui:src/third_party/imgui/imstb_rectpack.h", "sha256_lf": "2efa3d5f7d003c19743b15155dad9f46d9f9fc783a18893d703b431d3c990972"},
+        {"path": "provider:recomp-ui:src/third_party/imgui/imstb_textedit.h", "sha256_lf": "77010e494caf72c178b573569612aec409d24380409676325a31d02de0ec64b7"}
+      ],
+      "notices": ["stb"]
+    },
+    "imgui-1.91.9b": {
+      "families": ["imgui", "imgui_opengl3_loader"],
+      "roles": ["native"],
+      "evidence": [{"marker": "\\x001\\.91\\.9b\\x00"}],
+      "absent": [{"symbol": "^_ZN5ImGui\\d+Dock"}],
+      "source": [{"path": "provider:recomp-ui:src/third_party/imgui/imgui.h", "contains": "#define IMGUI_VERSION       \"1.91.9b\""}],
+      "notices": ["Dear-ImGui"],
+      "text_lf_sha256": {"Dear-ImGui": ["c80c5789748d955c4a650562baa0d750494e2c7128c2ca66aaebe2e3c4e198bf"]},
+      "note": "Dear ImGui 1.91.9b vendored by recomp-ui; imgl3w (backends/imgui_impl_opengl3_loader.h) is part of that distribution and public domain. The pinned text is upstream v1.91.9b LICENSE.txt."
+    },
+    "imgui-docking-1.91.9b": {
+      "families": ["imgui", "imgui_freetype"],
+      "roles": ["gx"],
+      "evidence": [{"marker": "\\x001\\.91\\.9b\\x00"}, {"symbol": "^_ZN5ImGui\\d+Dock"}],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "466fdef9b18de15f0bb6e288e3d00ffa3d82200ec458ce5e4f724a161d9528a5"}],
+      "notices": ["Dear-ImGui"],
+      "text_lf_sha256": {"Dear-ImGui": ["c80c5789748d955c4a650562baa0d750494e2c7128c2ca66aaebe2e3c4e198bf"]},
+      "note": "Aurora's pinned v1.91.9b-docking archive (with misc/freetype); its LICENSE.txt is the same upstream text."
+    },
+    "imgui-docking-1.91.9b-imstb": {
+      "families": ["stb_truetype", "stb_rect_pack", "stb_textedit"],
+      "roles": ["gx"],
+      "evidence": [{"symbol": "^_ZN5ImStb"}, {"symbol": "^_ZN5ImGui\\d+Dock"}],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "466fdef9b18de15f0bb6e288e3d00ffa3d82200ec458ce5e4f724a161d9528a5"}],
+      "notices": ["stb"]
+    },
+    "fmt-12.1.0": {
+      "families": ["fmt"],
+      "roles": ["native", "gx"],
+      "evidence": [{"symbol": "N3fmt3v12"}],
+      "source": [
+        {"path": "engine:cmake/ReleaseDependencies.cmake", "contains": "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea"},
+        {"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea"}
+      ],
+      "notices": ["fmt"],
+      "text_lf_sha256": {"fmt": ["07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8"]}
+    },
+    "xxhash-0.8.3": {
+      "families": ["xxhash"],
+      "roles": ["gx"],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80"}],
+      "notices": ["xxHash"]
+    },
+    "mbedtls-2.28.0": {
+      "families": ["mbedtls"],
+      "roles": ["native"],
+      "source": [{"path": "provider:recompcore:Externals/mbedtls/include/mbedtls/version.h", "contains": "#define MBEDTLS_VERSION_STRING         \"2.28.0\""}],
+      "notices": ["mbedTLS"],
+      "text_lf_sha256": {"mbedTLS": ["cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"]},
+      "note": "Upstream Mbed-TLS/mbedtls v2.28.0 LICENSE (Apache-2.0, no NOTICE file)."
+    },
+    "tiny-aes-c-2385675": {
+      "families": ["tiny-aes-c"],
+      "roles": ["native"],
+      "source": [{"path": "engine:third_party/tiny-aes-c/aes.c", "sha256_lf": "f7f78b44654efd3542b6886923dd05194286807ebcfeb078ea05d21fe901ee9e"}],
+      "notices": ["tiny-aes-c"],
+      "text_lf_sha256": {"tiny-aes-c": ["7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"]}
+    },
+    "freetype-2.14.3": {
+      "families": ["freetype"],
+      "roles": ["gx"],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "e61b31ab26358b946e767ed7eb7f4bb2e507da1cfefeb7a8861ace7fd5c899a1"}],
+      "notices": ["FreeType"]
+    },
+    "abseil-20240722.0": {
+      "families": ["abseil"],
+      "roles": ["gx"],
+      "evidence": [{"symbol": "N4absl12lts_20240722"}],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/extern/CMakeLists.txt", "contains": "abseil-cpp/archive/refs/tags/20240722.0.tar.gz"}],
+      "notices": ["abseil-cpp"]
+    },
+    "magic_enum-8deb7f9": {
+      "families": ["magic_enum"],
+      "roles": ["gx"],
+      "source": [{"path": "provider:recompcore:GXRuntime/graphics/aurora/include/magic_enum.hpp", "sha256_lf": "3fd8da7b1eb2286168c04518a3298eb8cc7150f1e5081589a2251e2a6ce6df2e"}],
+      "notices": ["magic_enum"]
+    },
+    "aurora-0549581-fork": {
+      "families": ["aurora"],
+      "roles": ["gx"],
+      "source": [
+        {"path": "provider:recompcore:GXRuntime/graphics/aurora/UPSTREAM.md", "contains": "05495810ba4bc906f4f9a131cb5792011b3f35c4"},
+        {"path": "provider:recompcore:GXRuntime/graphics/aurora/LICENSE", "sha256_lf": "40c03cee04cda570d1029b85b6c2ee7ba78431ab1a754b9d912091d73b8ecb18"}
+      ],
+      "notices": ["aurora"]
+    },
+    "dawn-cpp-266c1cf8": {
+      "families": ["dawn-cpp"],
+      "roles": ["gx"],
+      "source": [{"path": "engine:tools/build-inputs.json", "contains": "266c1cf8de969a364afa4fa49311631fc99a881e"}],
+      "notices": ["Dawn"],
+      "note": "Inline C++ code from the pinned Dawn package headers (webgpu_cpp.h, DawnNative.h), covered by Dawn's BSD-3-Clause LICENSE at the same revision."
+    },
+    "dawn-abseil-a09ceefd": {
+      "families": ["abseil"],
+      "roles": ["bundled"],
+      "binaries": ["webgpu_dawn.dll"],
+      "evidence": [{"marker": "@absl@@"}],
+      "notices": ["abseil-cpp"],
+      "note": "MSVC-decorated absl names (for example hash_internal@absl@@) in the Dawn release DLL. Version: Dawn 266c1cf8 DEPS third_party/abseil-cpp = chromium/src/third_party/abseil-cpp a09ceefd500400d44708586515203b7804b73760, whose LICENSE is byte-identical to the catalogued abseil-cpp text."
+    },
+    "dawn-spirv-tools-12a6f05b": {
+      "families": ["spirv-tools"],
+      "roles": ["bundled"],
+      "binaries": ["webgpu_dawn.dll"],
+      "evidence": [{"marker": "SPIRV-Tools v2026\\.2 12a6f05b92753f1cbbbc9e13612adc4c7b1c0c72"}],
+      "notices": ["SPIRV-Tools"],
+      "note": "The DLL carries the SPIRV-Tools build version string with the commit Dawn 266c1cf8 DEPS pins."
+    },
+    "dawn-spirv-headers-1e770e7d": {
+      "families": ["spirv-headers"],
+      "roles": ["bundled"],
+      "binaries": ["webgpu_dawn.dll"],
+      "notices": ["SPIRV-Headers"],
+      "note": "SPIR-V grammar tables (extension and opcode names) that SPIRV-Tools generates from SPIRV-Headers' spirv.core.grammar.json. Version: Dawn 266c1cf8 DEPS third_party/spirv-headers/src = 1e770e7de8373a8dd49f23416cf7ca4001d01040."
+    },
+    "sdl3-hidapi-0.14.0": {
+      "families": ["hidapi"],
+      "roles": ["bundled"],
+      "binaries": ["SDL3.dll"],
+      "notices": ["hidapi"],
+      "note": "Wide-character messages of SDL's bundled hidapi Windows backend (src/hidapi/windows/hid.c, hidapi VERSION 0.14.0 at SDL release-3.4.10)."
+    },
+    "msys2-zlib": {
+      "families": ["zlib"], "roles": ["bundled"], "binaries": ["zlib1.dll"], "notices": ["zlib"],
+      "note": "The DLL's own library; its notice is the DLL entry already selected for the file."
+    },
+    "msys2-libpng": {
+      "families": ["libpng"], "roles": ["bundled"], "binaries": ["libpng16-16.dll"], "notices": ["libpng"],
+      "note": "The DLL's own library."
+    },
+    "msys2-bzip2": {
+      "families": ["bzip2"], "roles": ["bundled"], "binaries": ["libbz2-1.dll"], "notices": ["bzip2"],
+      "note": "The DLL's own library."
+    },
+    "msys2-sqlite": {
+      "families": ["sqlite"], "roles": ["bundled"], "binaries": ["libsqlite3-0.dll"], "notices": ["SQLite"],
+      "note": "The DLL's own library."
+    }
+  },
+  "prebuilt": {
+    "webgpu_dawn.dll": {
+      "release": "https://github.com/encounter/dawn/releases/download/v20260618.032059/dawn-windows-amd64.tar.gz",
+      "release_sha256": "d26d3107142c5a123d2102979c7403308668038372616fbd33a537e45c22f0dc",
+      "sha256": ["9b09c3667f41d27c984440cb49dd102bef389c8ba72cfc287c202c9bd3fef0dc"],
+      "components": ["dawn-abseil-a09ceefd", "dawn-spirv-tools-12a6f05b", "dawn-spirv-headers-1e770e7d"],
+      "note": "bin/webgpu_dawn.dll of the release, built from Dawn 266c1cf8 (release notes). No licence files ship in the tarball. Vulkan-Headers, Vulkan-Utility-Libraries, DirectX-Headers and webgpu-headers are DEPS entries without byte evidence in this DLL and are not catalogued."
+    },
+    "SDL3.dll": {
+      "release": "https://github.com/encounter/sdl3-build/releases/download/v3.4.10/SDL3-windows-amd64.tar.gz",
+      "release_sha256": "5a641c2355b4cf3e710662f1b29d1255448ca55d9f34f1c62cd29668eaa3aabb",
+      "sha256": ["38c9583844842c7a78cb4d0893c36eae332c43554077eff38482f9936e20f767"],
+      "components": ["sdl3-hidapi-0.14.0"],
+      "note": "bin/SDL3.dll of the release (FileVersion 3.4.10.0); the tarball ships licenses/SDL3/LICENSE.txt only."
+    }
+  }
+}
