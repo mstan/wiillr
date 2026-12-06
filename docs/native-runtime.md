@@ -71,14 +71,16 @@ register observations; it is derived from original code, not a captured state.
 No original program bytes are included in the host.
 
 A WAD-import package starts without command-line arguments and creates fresh
-local game storage. On the normal Home screen, the player selects their common
-key (16 raw bytes or 32 hexadecimal digits), then imports the supported game
-WAD. Matching DLC is an optional WAD import on the same screen.
+local game storage. On Home, the player selects the original game WAD. The required common key
+(16 raw bytes or 32 hexadecimal digits) lives in Settings. A pending WAD import
+continues when the key is selected; Play requires both inputs. Optional DLC
+accepts multiple matching files or one folder, importing each file serially and
+reporting individual failures without dropping later files.
 Imports preserve original tickets and metadata and verify decrypted content hashes;
 unsupported boot revisions are rejected. No game, NAND or DSP firmware is
 included in this package. Standalone imports generate their own local settings;
-no NAND backup or console-specific keys are required. Advanced original-system
-import retains the full backup/extracted-NAND route, including its console keys
+no NAND backup or console-specific keys are required. Settings > Show original system options reveals original-system
+import and file details, hidden by default. This retains the full backup/extracted-NAND route, including its console keys
 when needed. It validates the compiled game before selecting a new managed
 profile. Importing a WAD selects the standalone profile again without replacing
 either profile's native saves. The HLE audio build runs

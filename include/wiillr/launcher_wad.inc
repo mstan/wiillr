@@ -43,8 +43,9 @@ static bool wad_binding(void) {
     wad.uid=info.uid;wad.gid=info.gid;wad.original_system=info.original_system;return true;
 }
 static bool wad_key(char* error,size_t capacity) {
-    if(!wii_common_key_import(wad.key,wad.key_cache,error,capacity))return false;
-    return wad_copy(wad.key,sizeof wad.key,wad.key_cache);
+    // The worker consumes a normalized cache without changing the path buffer
+    // still owned/read by the Settings frame that started this import.
+    return wii_common_key_import(wad.key,wad.key_cache,error,capacity);
 }
 static int wad_set_key(const char* source,char* error,size_t capacity) {
     const bool clear=!source || !*source;
