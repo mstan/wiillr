@@ -501,3 +501,13 @@ The first substitution for each title in a session logs
 records query and distinct-title counts. `native_presence()` in `src/fs.cpp`
 is the single policy decision point where a future require-real setting would
 belong; no such setting currently exists. A session spans Menu/channel handoffs.
+
+### Startup mods
+
+A title with a verified controller-warning hook can append the engine's
+`wii.startup` package and feature through `wiillr/startup_mods.h`. The engine
+owns its default-on setting, persistence, launcher text and session latch.
+Unsupported titles do not register it. The title owns screen identification
+and the original transition to its first logo; no generic timer or synthetic
+button press skips arbitrary startup screens. Turning the mod off retains
+the original path, and changes during a session apply at the next launch.

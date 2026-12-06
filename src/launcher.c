@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "startup_mods.inc"
 
 static RecompLauncherCSettings settings;
 static RecompLauncherCSettings default_settings;
