@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "wiillr/nand_setup.h"
+#include "wiillr/wad.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -28,6 +29,21 @@ bool wii_package_refresh(WiiPackage*,WiiNandSetupInfo*,char* error,size_t capaci
  * NAND, native progress and the previous selection survive any failure. */
 bool wii_package_import_system(WiiPackage*,const char* source,const char* keys,
     WiiNandSetupInfo*,char* error,size_t capacity);
+/* Borrowed until the next package import/close. Copy paths used by a launcher
+ * worker; importing may replace the active binding while its UI is open. */
+typedef struct WiiPackageGameInfo {
+    const char *boot,*nand,*user;
+    unsigned uid,gid,ios;
+    bool original_system;
+} WiiPackageGameInfo;
+bool wii_package_game_info(const WiiPackage*,WiiPackageGameInfo*);
+/* WAD selects the fresh managed profile; a full backup/folder selects a new
+ * original-system copy. Neither operation merges over another profile's saves.
+ * Validation and publication happen before replacing the active binding. */
+typedef bool (*WiiPackageWadInstall)(const char*,const char*,const char*,
+    const WiiWadBaseIdentity*,WiiWadBaseInstallResult*,char*,size_t);
+bool wii_package_import_game(WiiPackage*,const char* source,const char* common_key,
+    const WiiWadBaseIdentity*,WiiPackageWadInstall,char* error,size_t capacity);
 void wii_package_close(WiiPackage*);
 void wii_package_arguments(WiiPackage*,const char* executable,const char* action,int* argc,char*** argv);
 const char* wii_package_log(WiiPackage*);

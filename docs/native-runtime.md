@@ -39,6 +39,10 @@ Prefix the existing `wiillr-native` arguments with `--launcher`; use
 The first supported title is Mega Man 9 (USA). Its boot image must match the
 installed ticket/TMD in the copied NAND profile. `--launcher-check` verifies
 that identity without opening a window or booting the game.
+For a finite guest workload through the packaged launcher's normal Import and
+Play controls, use `--launcher-settings --cycles N [MEM1-OUTPUT]`. This is a guest-cycle
+budget, not an elapsed-time cutoff; the default interactive session is unchanged.
+The optional output uses the existing snapshot/display-capture path.
 
 When a channel declares a separate original program, the engine prepares that
 program internally from the same installed title. It verifies the original boot
@@ -67,12 +71,19 @@ register observations; it is derived from original code, not a captured state.
 No original program bytes are included in the host.
 
 A WAD-import package starts without command-line arguments and creates fresh
-local game storage. The player selects the supported Mega Man 9 (USA) game WAD,
-clicks Import game WAD, then adds the optional DLC WAD on the main screen.
+local game storage. On Home, the player selects the original game WAD. The required common key
+(16 raw bytes or 32 hexadecimal digits) lives in Settings. A pending WAD import
+continues when the key is selected; Play requires both inputs. Optional DLC
+accepts multiple matching files or one folder, importing each file serially and
+reporting individual failures without dropping later files.
 Imports preserve original tickets and metadata and verify decrypted content hashes;
 unsupported boot revisions are rejected. No game, NAND or DSP firmware is
-included in this package. System information needed by the native importer is
-derived internally from the player's original BootMii Wii backup. The HLE audio build runs
+included in this package. Standalone imports generate their own local settings;
+no NAND backup or console-specific keys are required. Settings > Show original system options reveals original-system
+import and file details, hidden by default. This retains the full backup/extracted-NAND route, including its console keys
+when needed. It validates the compiled game before selecting a new managed
+profile. Importing a WAD selects the standalone profile again without replacing
+either profile's native saves. The HLE audio build runs
 without DSP ROM/coefficient files using its coefficient-free resampling path.
 
 ```ini
@@ -490,3 +501,13 @@ The first substitution for each title in a session logs
 records query and distinct-title counts. `native_presence()` in `src/fs.cpp`
 is the single policy decision point where a future require-real setting would
 belong; no such setting currently exists. A session spans Menu/channel handoffs.
+
+### Startup mods
+
+A title with a verified controller-warning hook can append the engine's
+`wii.startup` package and feature through `wiillr/startup_mods.h`. The engine
+owns its default-on setting, persistence, launcher text and session latch.
+Unsupported titles do not register it. The title owns screen identification
+and the original transition to its first logo; no generic timer or synthetic
+button press skips arbitrary startup screens. Turning the mod off retains
+the original path, and changes during a session apply at the next launch.

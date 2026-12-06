@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "startup_mods.inc"
 
 static RecompLauncherCSettings settings;
 static RecompLauncherCSettings default_settings;
@@ -95,6 +96,13 @@ static bool launch_devices_ready(const RecompLauncherCGameInfo* game) {
 }
 
 #include WIILLR_LAUNCHER_POLICY
+#ifndef WIILLR_HAS_WAD_PACKAGE
+/* Older consumer policies retain their original startup entry. A new engine
+ * pin must remain usable before each consumer adopts the WAD policy. */
+int wii_launcher_game_package(WiiPackage* package,bool force,bool check_only) {
+    (void)package;(void)force;(void)check_only;return -1;
+}
+#endif
 static bool session_review(void* user,bool visible,u32 volume) {
     WiiGx* gx=user;
     if(!product_active(gx) || volume>100)return false;

@@ -13,6 +13,13 @@ extern "C" {
 bool wii_system_backup_check(const char* source,char* error,size_t capacity);
 bool wii_system_backup_import(const char* source,const char* destination,
                               char* error,size_t capacity);
+/* Player-provided common key: 16 raw bytes or 32 hexadecimal digits (optional
+ * whitespace). A BootMii backup remains accepted for existing installations.
+ * Shape checks do not authenticate a key; the WAD importer verifies every
+ * decrypted content against its original TMD before publishing it. */
+bool wii_common_key_check(const char* source,char* error,size_t capacity);
+bool wii_common_key_import(const char* source,const char* destination,
+                           char* error,size_t capacity);
 #ifdef __cplusplus
 }
 #endif

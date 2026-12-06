@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cctype>
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
@@ -27,7 +28,9 @@
 #endif
 namespace fs=std::filesystem;
 struct WiiPackage {
-    std::string boot,nand,rom,coef,graphics,data,cache,log,uid,gid,ios,user;
+    std::string boot,nand,rom,coef,graphics,data,cache,log,uid,gid,ios,user,boot_relative;
+    uint64_t game_title{};
+    unsigned initial_uid{};
     bool standalone{},menu{},ready{},disable_home_menu{};
     WiiPackageValidate validate{};
 #ifdef _WIN32
@@ -106,7 +109,7 @@ fs::path active_profile(const fs::path& user) {
     need(!linked(selection) && fs::is_regular_file(selection) && fs::file_size(selection)<512,"Invalid active system profile selection");
     std::ifstream input(selection,std::ios::binary);std::string magic,name,extra;
     need(bool(std::getline(input,magic)) && magic=="wiillr-active-nand-v1" && bool(std::getline(input,name)) && !std::getline(input,extra),"Invalid active system profile selection");
-    const auto child=relative(name);need(child.begin()->generic_string()=="nand-imports","Unsupported active system profile");
+    const auto child=relative(name);need(child=="nand" || child.begin()->generic_string()=="nand-imports","Unsupported active system profile");
     auto path=user;for(const auto& part:child){path/=part;need(!linked(path),"Linked active system profile is unsupported");}
     need(fs::is_directory(path),"The selected system profile is missing");return path;
 }
@@ -166,7 +169,7 @@ struct Created {
         for(auto i=paths.rbegin();i!=paths.rend();++i) {std::error_code error;fs::remove(*i,error);}
     }
 };
-void fresh_profile(const fs::path& destination) {
+void fresh_profile(const fs::path& destination,uint64_t title,unsigned local_uid) {
     if(fs::exists(destination)) {
         need(fs::is_directory(destination) && !linked(destination) && marked(destination),"Existing game profile is invalid; no files were replaced");
         return;
@@ -187,7 +190,9 @@ void fresh_profile(const fs::path& destination) {
     write(".wiillr-nand-profile","wiillr-copied-nand-v1\n");
     // Reserve the game's local UID, including when DLC is imported first.
     // These are fresh emulator settings, never copied console identity/progress.
-    const unsigned char uid[]={0,1,0,1,0x57,0x52,0x39,0x45,0,0,0x10,0};
+    unsigned char uid[12];
+    for(unsigned n=0;n<8;++n)uid[n]=static_cast<unsigned char>(title>>(56-8*n));
+    for(unsigned n=0;n<4;++n)uid[8+n]=static_cast<unsigned char>(local_uid>>(24-8*n));
     write("sys/uid.sys",std::string(reinterpret_cast<const char*>(uid),sizeof uid));
     const std::pair<const char*,unsigned char> entries[]={{"IPL.LNG",1},{"IPL.SND",1},{"IPL.AR",1},{"IPL.E60",1},{"IPL.PGS",0},{"BT.BAR",1},{"BT.MOT",1},{"BT.SPKV",88}};
     struct Setting {const char* name;unsigned type;std::string data;};
@@ -228,10 +233,11 @@ void fresh_profile(const fs::path& destination) {
     if(!error){created.committed=true;return;}
     need(fs::is_directory(destination) && !linked(destination) && marked(destination),"Cannot publish game storage");
 }
-unsigned profile_uid(const fs::path& root) {
+unsigned profile_uid(const fs::path& root,uint64_t game_title) {
     std::ifstream file(root/"sys/uid.sys",std::ios::binary);need(bool(file),"Missing local game identity");
     unsigned char record[12];unsigned uid=0,matches=0;
-    const unsigned char title[]={0,1,0,1,0x57,0x52,0x39,0x45};
+    unsigned char title[8];
+    for(unsigned n=0;n<8;++n)title[n]=static_cast<unsigned char>(game_title>>(56-8*n));
     while(file.read(reinterpret_cast<char*>(record),sizeof record))if(std::equal(std::begin(title),std::end(title),record)) {
         uid=unsigned(record[8])<<24|unsigned(record[9])<<16|unsigned(record[10])<<8|record[11];++matches;
     }
@@ -338,7 +344,7 @@ extern "C" WiiPackage* wii_package_open(const char* base_text,const char* user_t
         // Menu-package profile through UI, execution and title handoffs.
         // The OS releases it on close/crash; a harmless empty file may remain.
         if(package->menu)lock_menu_profile(*package,user);
-        const auto profile=package->menu?active_profile(user):user/"nand";
+        const auto profile=(package->menu || importing)?active_profile(user):user/"nand";
         package->user=utf8(user);package->validate=validate;
         package->nand=utf8(profile);package->rom=hle?"@hle":utf8(rom);package->coef=hle?"@hle":utf8(coef);
         package->graphics=utf8(graphics);package->data=utf8(user/"data");package->cache=utf8(user/"cache");package->log=utf8(user/"game.log");
@@ -355,7 +361,16 @@ extern "C" WiiPackage* wii_package_open(const char* base_text,const char* user_t
             wii_package_refresh(package.get(),&info,detail,sizeof detail);
             if(error && capacity)*error=0;return package.release();
         }
-        if(importing){fresh_profile(profile);package->uid=std::to_string(profile_uid(profile));}
+        package->boot_relative=config.at("Boot");package->initial_uid=uid;
+        if(importing) {
+            const auto parts=boot.generic_string();
+            need(parts.size()>30 && parts.starts_with("title/") && parts[14]=='/' && parts[23]=='/',"Invalid game title boot path");
+            const auto title_text=parts.substr(6,8)+parts.substr(15,8);
+            const auto parsed=std::from_chars(title_text.data(),title_text.data()+title_text.size(),package->game_title,16);
+            need(parsed.ec==std::errc{} && parsed.ptr==title_text.data()+16 && (package->game_title>>32)==0x10001,"Invalid WAD game identity");
+            if(profile==user/"nand")fresh_profile(profile,package->game_title,uid);
+            package->uid=std::to_string(profile_uid(profile,package->game_title));
+        }
         else seed_profile(source,profile,boot,uid,gid,validate,package->menu);
         const auto image=profile/boot;
         if(fs::exists(image))need(fs::is_regular_file(resource(profile,config.at("Boot"))),"The installed game boot file is invalid");
@@ -412,6 +427,48 @@ extern "C" bool wii_package_import_system(WiiPackage* p,const char* source,const
         SystemBinding binding(target,out);out.status=WII_NAND_SETUP_IO_ERROR;
         select_profile(user,target);out.status=WII_NAND_SETUP_READY;binding.apply(*p);if(info)*info=out;return true;
     }catch(const std::exception& e){out.ready=false;if(out.status==WII_NAND_SETUP_READY)out.status=WII_NAND_SETUP_IO_ERROR;std::snprintf(out.details,sizeof out.details,"%s",e.what());if(info)*info=out;if(error && capacity)std::snprintf(error,capacity,"%s",e.what());return false;}
+}
+extern "C" bool wii_package_game_info(const WiiPackage* p,WiiPackageGameInfo* info) {
+    if(!p || p->menu || !info)return false;
+    *info={p->boot.c_str(),p->nand.c_str(),p->user.c_str(),
+        number(p->uid,0xffffffffu),number(p->gid,0xffffu),number(p->ios,255),
+        fs::u8path(p->nand)!=fs::u8path(p->user)/"nand"};
+    return true;
+}
+extern "C" bool wii_package_import_game(WiiPackage* p,const char* source,const char* key,
+    const WiiWadBaseIdentity* identity,WiiPackageWadInstall install,char* error,size_t capacity) {
+    try {
+        need(p && p->standalone && !p->menu && identity && source && *source,"Choose the original game WAD or system backup");
+        need(identity->title==p->game_title,"The game identity does not match this package");
+        const auto user=fs::u8path(p->user),input=fs::u8path(source);
+        auto extension=utf8(input.extension());
+        std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
+        fs::path target;unsigned uid{},gid=number(p->gid,0xffffu);
+        if(extension==".wad" && fs::is_regular_file(input)) {
+            need(install,"The compiled game WAD importer is unavailable");
+            target=user/"nand";fresh_profile(target,p->game_title,p->initial_uid);
+            WiiWadBaseInstallResult result{};const auto destination=utf8(target);
+            if(!install(source,key,destination.c_str(),identity,&result,error,capacity))return false;
+            need(p->boot_relative==result.boot_path,"The WAD boot content does not match this compiled game");
+            uid=result.installed.uid;gid=result.group_id;
+        } else {
+            const auto imports=user/"nand-imports";
+            need(!linked(imports),"Linked system profile storage is unsupported");fs::create_directories(imports);
+            target=imports/("import-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            WiiNandSetupInfo info{};const auto destination=utf8(target);
+            // Console keys are auto-detected beside nand.bin or in its footer.
+            // The separate common key is solely for WAD decryption.
+            if(wii_nand_setup_import(source,nullptr,destination.c_str(),&info,error,capacity)!=WII_NAND_SETUP_READY)return false;
+            uid=profile_uid(target,p->game_title);
+        }
+        const auto nand=utf8(target),boot=utf8(target/fs::u8path(p->boot_relative));
+        need(p->validate && p->validate(boot.c_str(),nand.c_str(),uid,gid),"The imported data does not contain the supported game; the previous profile remains selected");
+        // Allocate the replacement binding before publishing its selection.
+        auto new_boot=boot,new_nand=nand,new_uid=std::to_string(uid),new_gid=std::to_string(gid);
+        select_profile(user,target);
+        p->boot.swap(new_boot);p->nand.swap(new_nand);p->uid.swap(new_uid);p->gid.swap(new_gid);p->ready=true;
+        if(error && capacity)*error=0;return true;
+    }catch(const std::exception& e){if(error && capacity)std::snprintf(error,capacity,"%s",e.what());return false;}
 }
 extern "C" const char* wii_package_log(WiiPackage* p){return p->log.c_str();}
 extern "C" bool wii_package_standalone(WiiPackage* p){return p && p->standalone;}

@@ -20,7 +20,7 @@
     },
     "recomp-ui": {
       "path": "deps/recomp-ui",
-      "revision": "283da3e811d708f445d497ee5926c84bdce7163a"
+      "revision": "43dcabc578e09b37f3af56075a0bcbcb40ca2ffe"
     },
     "recompcore": {
       "path": "deps/recompcore",
