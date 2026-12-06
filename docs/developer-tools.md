@@ -176,6 +176,25 @@ linked into it: the MinGW-w64 CRT (every MinGW-built program or DLL), libgcc
 notice from `LICENSES/third-party/SOURCES.json`. A GNU-linked PE without a
 recognised MinGW-w64 runtime, or a missing or changed notice text, stops
 packaging before any notice is staged.
+Third-party code compiled into the project's own Windows programs (the native
+program, the native graphics module and the developer tools) has a second,
+fail-closed gate driven by `LICENSES/third-party/static-code.json`. A library
+family is present when one of its patterns matches a defined COFF symbol that
+is not an import thunk, or the image bytes outside the import name and symbol
+tables. Each present family needs a reviewed component whose version evidence
+and source pins hold; the component names its notices, which are byte-exact
+upstream texts pinned by SHA-256, commit and blob in `SOURCES.json` (stb,
+tinyfiledialogs, FreeType, Abseil, Aurora, magic_enum, xxHash, Dawn) or the
+project's own source notices with a pinned upstream text (Dear ImGui, fmt,
+mbedTLS, tiny-AES-c). Packaging refuses, naming the program and family, when a
+family has no reviewed component (a new library or version, including the
+known-library markers listed without a component), a source pin moved, a
+notice is missing or differs, or a component expected for the native or
+graphics program is no longer detected (a stale catalogue or a stripped
+symbol table) and carries no `optional` reason. When a new library is linked,
+add its upstream licence under `LICENSES/third-party/`, record it in
+`SOURCES.json`, and add a component with evidence, source pins and roles.
+Prebuilt DLLs are covered by their own entries, not by this gate.
 Release packaging requires all four native tools; the staging helper also
 supports a source-only bundle while builds are being prepared.
 
