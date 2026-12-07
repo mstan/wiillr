@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 import subprocess
+import sys
 
 PROVIDERS = {
     "gc-wii-core": "WIILLR_CORE_SOURCE_DIR",
@@ -20,7 +21,7 @@ PROVIDERS = {
 
 def verify_recorded_gitlinks(root: Path, specification: dict) -> None:
     """Check engine declarations; explicit overrides have their own identity."""
-    names = ("gc-wii-core", "powerpc-recomp-core", "arm-recomp-core", "recomp-ui")
+    names = tuple(name for name in PROVIDERS if name not in ("recompcore", "bluewake"))
     paths = ["external/" + name for name in names]
     records = subprocess.check_output(
         ["git", "-C", str(root), "ls-tree", "HEAD", "--", *paths], text=True)
@@ -81,6 +82,18 @@ def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str])
                         "available": path.is_dir(), "dirty": dirty,
                         "source_archives": manifest.get("source_archives", []) if bundled_source else [],
                         "license_files": [str(p) for p in (path / "LICENSE", path / "licenses/wiillr-tools-COPYING") if p.is_file()]}
+    # Source-directory overrides select locations, not different release code.
+    # Keep development overrides explicit and visible; player builds must use
+    # the declared sources, including providers supplied by offline bundles.
+    development = overrides.get("WIILLR_DEVELOPMENT", "OFF").upper() in ("1", "ON", "TRUE", "YES")
+    for name, expected in specification["providers"].items():
+        selected = result[name]
+        if selected["available"] and selected["revision"] != expected["revision"]:
+            message = (f"Source provider {name} is {selected['revision']}; "
+                       f"the engine declares {expected['revision']}")
+            if not development:
+                raise ValueError(message)
+            print("Development override: " + message, file=sys.stderr, flush=True)
     return result
 
 def cmake_definitions(providers: dict) -> list[str]:

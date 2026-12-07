@@ -16,11 +16,23 @@
     },
     "arm-recomp-core": {
       "path": "deps/arm-recomp-core",
-      "revision": "dfce4f946f2e6e07151eab24920b3f789a46ae3b"
+      "revision": "338abb4e10285c7c8589fb5e5c9e837932bec1ec"
     },
     "recomp-ui": {
       "path": "deps/recomp-ui",
-      "revision": "43dcabc578e09b37f3af56075a0bcbcb40ca2ffe"
+      "revision": "f0a6c7d6a096513223cd490467490c01f41d291d"
+    },
+    "recomp-input-core": {
+      "path": "deps/recomp-input-core",
+      "revision": "9eb46f920365d14f544c28b653cfe07e21687670"
+    },
+    "recomp-diagnostics-core": {
+      "path": "deps/recomp-diagnostics-core",
+      "revision": "7ffe0fb430004d3e25e84440cc2198543b3842cf"
+    },
+    "recomp-persistence-core": {
+      "path": "deps/recomp-persistence-core",
+      "revision": "6d5d4a17284a1871087d6c06575c505b8de29ba2"
     },
     "recompcore": {
       "path": "deps/recompcore",
