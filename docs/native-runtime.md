@@ -222,11 +222,19 @@ Its current products include the compiler, reference contract tools and a
 bounded Wii discovery executable. The discovery build interprets original
 guest code with explicit counters and content-identified misses; it is not an
 accepted native menu or game runtime. An optional `wiillr-native` target runs
-compiled, content-verified PPC pages and stops at the first native miss. It
+compiled, content-verified PPC pages with linked, counted interpreter fallback. It
 preserves physical, cached and uncached execution PCs; captured code is never
 used to initialize the machine. This alone does not qualify its IOS/DSP paths.
 Initialize
 dependencies with `git submodule update --init --recursive` before configuring.
+
+The player IOS provider is host-native HLE. Unsupported device opens return
+IPC_ENOENT (-6); unsupported generic operations return IPC_EINVAL (-4).
+ISFS retains its own invalid-operation result (-101). These replies follow the
+ordinary IPC ACK/completion path, are counted in the exit report and never
+claim successful work. Invalid transport or memory contracts remain explicit
+terminal failures. Developer request messages are bounded to the first eight
+declines; totals continue counting after that.
 
 `tools/wii.py` verifies the NAND title's boot content against its TMD and runs
 `wiillr-discover` from a documented IOS4 v3 NAND-title memory boundary. The

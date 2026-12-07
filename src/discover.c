@@ -155,6 +155,9 @@ static void title_share_report(const WiiMachine* machine,const WiiGx* gx) {
         interpreted-title_interpreted_base,0);
     gcn_native_share_report("Wii-ARM-IOS",0,0,WIILLR_IOS_NATIVE);
     gcn_native_share_report("Wii-sound-DSP",sound.native_instructions,sound.interpreter_instructions,sound.provider==1);
+    printf("{\"DSP_unsupported_hle_tasks\":%llu,\"unknown_hle_task_action\":\"stopped\","
+           "\"original_dsp_hle_handover_linked\":false}\n",
+           (unsigned long long)gcn_dsp_engine_unsupported_hle_tasks());
     title_share_begin(machine);
 }
 static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* profile,
@@ -165,6 +168,8 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     const bool direct_entry=launch.native_entry;
     const u64 cycles=cpu->cycles,timebase=cpu->timebase,fields=m->fields;
     const u64 reads=m->mmio_reads,writes=m->mmio_writes,operations=m->ios.operations+1;
+    const u64 unsupported_requests=m->ios.unsupported_requests;
+    const u64 unsupported_devices=m->ios.unsupported_devices,unsupported_commands=m->ios.unsupported_commands;
     const u64 faults=m->data_faults,interpreted_faults=m->interpreted_data_faults;
     const u64 gather_writes=m->gx_cpu_gather_writes,gather_bytes=m->gx_cpu_gather_bytes;
     const u64 gather_rejected=m->gx_cpu_gather_rejected;
@@ -209,6 +214,8 @@ static bool bootstrap_launch(CPUState* cpu,WiiMachine* m,WiiGx* gx,const char* p
     m->gx_cpu_gather_rejected=gather_rejected;
     m->vi.now_cycles=m->vi.last_cycles=m->vi.ticks_last_line_start=cycles;
     m->ios.operations=operations;m->ios.kd_utc=utc;m->ios.kd_utc_cycles=utc_cycles;m->ios.kd_utc_set=utc_set;
+    m->ios.unsupported_requests=unsupported_requests;
+    m->ios.unsupported_devices=unsupported_devices;m->ios.unsupported_commands=unsupported_commands;
     m->ios.validate_launch=validate_launch;m->ios.launch_user=m;
     m->ios.fs=wii_fs_mount(profile,launch.uid,launch.gid);ok=ok && bootstrap_check(m->ios.fs!=NULL,launch.title,"mount-title-nand");
     if(ok)product_fs_attach(m->ios.fs);
@@ -684,8 +691,12 @@ static int run(int argc, char** argv) {
     wii_control_stop(control);
     wii_diagnostics_end();
     title_share_report(&machine,&gx);
-    printf("{\"ios_provider\":\"%s\",\"native_operations\":%llu,\"ARM_interpreter_instructions\":0,\"stm_event_waiting\":%s}\n",
-           WIILLR_IOS_NATIVE ? "native-development":"none",(unsigned long long)machine.ios.operations,
+    printf("{\"ios_provider\":\"%s\",\"native_operations\":%llu,\"ARM_interpreter_instructions\":0,"
+           "\"unsupported_requests\":%llu,\"unsupported_devices\":%llu,\"unsupported_commands\":%llu,"
+           "\"stm_event_waiting\":%s}\n",
+           WIILLR_IOS_NATIVE ? "native-hle":"none",(unsigned long long)machine.ios.operations,
+           (unsigned long long)machine.ios.unsupported_requests,(unsigned long long)machine.ios.unsupported_devices,
+           (unsigned long long)machine.ios.unsupported_commands,
            machine.ios.event_waiting ? "true":"false");
     if (machine.ipc.x & 1) {
         u32 available;

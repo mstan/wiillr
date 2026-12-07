@@ -190,6 +190,15 @@ static void di_registers(WiiIosNative* ios,CPUState* cpu) {
         GCN_DI_SR_TCINT|GCN_DI_SR_DEINT|GCN_DI_SR_TCINTMASK|GCN_DI_SR_DEINTMASK,4);
     gcn_di_write(ios->di,cpu,GCN_DI_BASE+GCN_DI_CVR,0,4);
 }
+static int unsupported_request(WiiIosNative* ios,s32 result,bool device,const char* service) {
+    ++ios->unsupported_requests;
+    if(device)++ios->unsupported_devices;else ++ios->unsupported_commands;
+    if(ios->unsupported_requests<=8)
+        fprintf(stderr,"native IOS request declined: service=%s command=%u result=%d count=%llu\n",
+                service,ios->command,result,(unsigned long long)ios->unsupported_requests);
+    ios->result=result;
+    return 1; /* A real error reply follows the ordinary IPC ACK/reply path. */
+}
 static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
     const u32 command=read_be32(request+12),input=read_be32(request+16),input_size=read_be32(request+20);
     const u32 output=read_be32(request+24),output_size=read_be32(request+28);
@@ -267,7 +276,7 @@ static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
         gcn_di_reset_drive(ios->di,read_be32(packet+4)!=0);
         di_registers(ios,cpu);ios->result=1;return 1;
     default:
-        fprintf(stderr,"native IOS unsupported DI ioctl=%02x\n",command);return 0;
+        return unsupported_request(ios,-4,false,"DI ioctl");
     }
     if(output_size<4 || !ios_memory(cpu,output,&available) || available<4) {
         ios->result=32;return 1;
@@ -327,8 +336,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
         if(!strcmp((const char*)path,"/dev/net/wd/command"))device=14;
         if(path[0]=='/' && strncmp((const char*)path,"/dev/",5) && ios->fs)device=5;
         if(!device) {
-            fprintf(stderr,"native IOS unsupported open path=%s\n",(const char*)path);
-            return false;
+            return unsupported_request(ios,-6,true,"device open");
         }
         if(device>=15) {
             lock_requests();IpcRequests* q=keyboard_requests(ios);
@@ -375,11 +383,12 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
     if((ios->command==6 || ios->command==7) && fd<24 && ios->descriptors[fd]==12) {
         if(!network_ready(ios)){ios->result=-22;return 1;}
         const int status=wii_network_submit(ios->network,cpu,ios->message,&ios->result);
-        if(!status)fprintf(stderr,"native IOS unsupported IP command=%u operation=%u\n",ios->command,read_be32(request+12));
-        return status;
+        return status?status:unsupported_request(ios,-4,false,"IP command");
     }
-    if(ios->command==7 && fd<24 && ios->descriptors[fd]==14 && ios->network)
-        return wii_network_wireless_submit(ios->network,cpu,ios->message,&ios->result);
+    if(ios->command==7 && fd<24 && ios->descriptors[fd]==14 && ios->network) {
+        const int status=wii_network_wireless_submit(ios->network,cpu,ios->message,&ios->result);
+        return status?status:unsupported_request(ios,-4,false,"wireless command");
+    }
     if(ios->command==7 && fd<24 && ios->descriptors[fd]==9 && ios->bluetooth)
         return wii_bluetooth_submit(ios->bluetooth,ios->message)?2:0;
     if(ios->command==6 && fd<24 && ios->descriptors[fd]==13 && read_be32(request+12)==7) {
@@ -584,8 +593,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
         u32 set[3],keep[3],old[3],flags;
         for(unsigned n=0;n<3;n++){set[n]=read_be32(data+n*4);keep[n]=read_be32(data+16+n*4);}
         if(!wii_hollywood_video_update(ios->hollywood,set,keep,old,&flags)) {
-            fprintf(stderr,"native IOS unsupported video control set=%08x/%08x/%08x keep=%08x/%08x/%08x\n",
-                set[0],set[1],set[2],keep[0],keep[1],keep[2]);return 0;
+            return unsupported_request(ios,-4,false,"video control");
         }
         for(unsigned n=0;n<3;n++)mem_write32_cia(cpu,output+n*4,old[n],cpu->pc);
         mem_write32_cia(cpu,output+12,flags,cpu->pc);ios->result=0;return 1;
@@ -987,7 +995,8 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             u8* out=no ? ios_memory(cpu,output,&out_available):NULL;
             if((ni && (!in || in_available<ni)) || (no && (!out || out_available<no))) {ios->result=-101;return 1;}
             if(!wii_fs_ioctl(ios->fs,ios->descriptors[fd]==5 ? (s32)ios->fs_handles[fd]:-1,
-                read_be32(request+12),in,ni,out,no,&ios->result))return 0;
+                read_be32(request+12),in,ni,out,no,&ios->result))
+                return unsupported_request(ios,-101,false,"FS ioctl");
             /* Publish ARM-originated writes through the CPU bus so executable
              * caches and reservations observe the same changes as PPC stores.
              * Implemented FS ioctls write at most74 bytes. */
@@ -1044,9 +1053,10 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
         ios->event_waiting=true;
         return 2; /* accepted asynchronous hook, no reply until a real event */
     }
-    fprintf(stderr,"native IOS unsupported command=%u fd=%u arg=%08x\n",
-            ios->command,fd,read_be32(request+12));
-    return false;
+    /* ISFS has its own invalid-operation result; generic IPC devices use
+     * IPC_EINVAL. Do not acknowledge an unimplemented operation as success. */
+    return unsupported_request(ios,fd<24 && (ios->descriptors[fd]==4 || ios->descriptors[fd]==5)?-101:-4,
+                               false,"command or ioctl");
 }
 static void reply(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu,u32 message,u32 command,s32 result) {
     if(getenv("WIILLR_IOS_TRACE"))fprintf(stderr,"IOS reply message=%08x command=%u result=%d\n",message,command,result);

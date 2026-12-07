@@ -420,7 +420,7 @@ void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
         cpu->halted=true;
     }
     if(WIILLR_IOS_NATIVE && !wii_ios_native_tick(&m->ios,&m->ipc,cpu)) {
-        fprintf(stderr,"native IOS stopped at unsupported operation pc=%08x message=%08x\n",
+        fprintf(stderr,"native IOS transport or memory contract failed pc=%08x message=%08x\n",
                 cpu->pc,m->ipc.ppc_message);
         cpu->halted=true;
     }
