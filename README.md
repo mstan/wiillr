@@ -8,6 +8,9 @@ HLE IOS, DSP and graphics are host service implementations; AOT CPU execution
 still implements guest instruction semantics. Development listeners and cost
 rings are off in player builds. Enable `WIILLR_DEVELOPMENT` for development;
 the separately named `wiillr-native-qa` target retains stop-on-miss coverage QA.
+Private optimized reviews may enable `WIILLR_REVIEW_CONTROLS` without enabling
+development rings. The control port must still be explicitly supplied; release
+packaging rejects this review configuration.
 
 Application identity, original-code bindings, game-specific presentation and
 release configuration belong to pinned consumers:

@@ -45,11 +45,13 @@ def members(root: Path, *, path_policy=None) -> dict[str, dict]:
             for name,digest in release_policy.payload(root,path_policy=path_policy).items()}
 
 
-def require_player_build(products: dict, build: Path, executable: Path | None) -> None:
+def require_player_build(products: dict, build: Path, executable: Path | None, *, purpose='release') -> None:
     configuration=products.get('release_configuration',{})
     require(configuration.get('build_type')=='Release','Release packaging requires a Release build')
     require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
             'Development and diagnostic builds cannot be released')
+    require(purpose=='review' or not configuration.get('review_controls',False),
+            'Private review controls cannot be released')
     cache=build/'cpu/CMakeCache.txt'
     require(cache.is_file() and sha(cache)==configuration.get('cpu_cache_sha256'),
             'Build configuration changed after compilation')
@@ -177,7 +179,7 @@ def main(argv=None):
     require(metadata.is_file(), f"Missing explicit build metadata: {metadata}")
     products = json.loads(metadata.read_text(encoding="utf-8"))
     if args.product!='wiillr':require(args.native_exe is not None,'Game packaging needs its native executable')
-    require_player_build(products,build,args.native_exe)
+    require_player_build(products,build,args.native_exe,purpose=args.purpose)
     provenance = package_provenance(products,repo,engine,args.compiled_engine_revision,args.documentation_revision,
         purpose=args.purpose,sources=sources)
     def path(value):

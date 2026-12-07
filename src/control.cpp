@@ -366,7 +366,7 @@ struct WiiControl {
 };
 extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx* gx,WiiBluetoothInput* input,bool* pending,
                                         const GcnOverlayModule* native_module) {
-#if !WIILLR_DEVELOPMENT
+#if !WIILLR_DEVELOPMENT && !WIILLR_REVIEW_CONTROLS
   (void)cpu;(void)machine;(void)gx;(void)input;(void)pending;(void)native_module;
   return nullptr;
 #else
