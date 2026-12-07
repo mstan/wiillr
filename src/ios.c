@@ -560,7 +560,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
         if(operation==2) {
             const u32 address=read_be32(request+16);const u8* input=ios_memory(cpu,address,&available);
             if(!address || (address&3) || input_size<4 || !input || available<input_size)return 1;
-            if(read_be32(input))return 0; /* unimplemented try-suspend flags */
+            if(read_be32(input))return unsupported_request(ios,-4,false,"WC24 try-suspend flags");
         }else if(input_size)return 1;
         if(operation==3) {
             if(ios->kd_suspend_count)--ios->kd_suspend_count;
@@ -653,7 +653,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
         /* Synchronize the network service's RTC to the actual PPC-supplied
          * counter. Universal UTC is not inferred from this counter. The
          * persistent misc.bin update has no implemented contract yet. */
-        if(read_be32(input+4)!=0)return 0;
+        if(read_be32(input+4)!=0)return unsupported_request(ios,-4,false,"WC24 persistent RTC update");
         ios->kd_rtc=read_be32(input);ios->kd_rtc_cycles=cpu->cycles;ios->kd_rtc_set=true;
         mem_write32_cia(cpu,output,0,cpu->pc);ios->result=0;return 1;
     }
@@ -675,7 +675,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             const u8* input=ios_memory(cpu,read_be32(request+16),&available);
             if(read_be32(request+20)<12 || !input || available<read_be32(request+20) || !output || (output&3) ||
                extent<4 || !ios_memory(cpu,output,&available) || available<extent)return 1;
-            if(read_be32(input+8))return 0; /* persistent misc.bin update is not implemented */
+            if(read_be32(input+8))return unsupported_request(ios,-4,false,"WC24 persistent UTC update");
             ios->kd_utc=(u64)read_be32(input)<<32|read_be32(input+4);ios->kd_utc_cycles=cpu->cycles;ios->kd_utc_set=true;
             mem_write32_cia(cpu,output,0,cpu->pc);ios->result=0;return 1;
         }
