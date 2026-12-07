@@ -285,15 +285,25 @@ static int run(int argc, char** argv) {
             FILE* log=fopen(wii_package_log(package),"wb");
             if(!log){snprintf(package_error,sizeof package_error,"Cannot create the game log in the preferences folder");return 2;}
             fclose(log);
-            if(!freopen(wii_package_log(package),"ab",stdout))return 2;
+            /* GUI launches may have no standard handles, so stderr can have
+             * an invalid descriptor. Initialize both streams before dup2. */
+            if(!freopen(wii_package_log(package),"ab",stdout) ||
+               !freopen(wii_package_log(package),"ab",stderr)) {
+                snprintf(package_error,sizeof package_error,
+                    "Cannot open game.log in the preferences folder: %s",strerror(errno));return 2;
+            }
             /* Both streams must share one file position. Independent append
              * handles can overwrite a refusal while another stream flushes. */
             fflush(stderr);
 #ifdef _WIN32
-            if(_dup2(_fileno(stdout),_fileno(stderr)))return 2;
+            const bool redirect_failed=_dup2(_fileno(stdout),_fileno(stderr))!=0;
 #else
-            if(dup2(fileno(stdout),fileno(stderr))<0)return 2;
+            const bool redirect_failed=dup2(fileno(stdout),fileno(stderr))<0;
 #endif
+            if(redirect_failed) {
+                snprintf(package_error,sizeof package_error,
+                    "Cannot connect the game log streams: %s",strerror(errno));return 2;
+            }
             setvbuf(stdout,NULL,_IONBF,0);
             setvbuf(stderr,NULL,_IONBF,0);
         }
