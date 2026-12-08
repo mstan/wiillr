@@ -9,10 +9,12 @@ still implements guest instruction semantics. Development listeners and cost
 rings are off in player builds; ordinary players link the no-control interface
 instead of the listener implementation. Enable `WIILLR_DEVELOPMENT` for development;
 the separately named `wiillr-native-qa` target retains stop-on-miss coverage QA.
-Private optimized reviews may enable `WIILLR_REVIEW_CONTROLS` without enabling
-development rings. The control port must still be explicitly supplied; release
-packaging rejects this review configuration and listener-bearing executables,
-including older build receipts that omit the review flag.
+Only `WIILLR_DEVELOPMENT=ON` compiles and links TCP controls. Selecting review
+packaging alone does not enable them. Owner reviews that need TCP controls use
+optimized development builds and are never publishable; a nonzero control port
+is still required. Release packaging rejects development builds and
+listener-bearing executables. Review packaging rejects legacy TCP review
+binaries that were not compiled as development builds.
 
 Application identity, original-code bindings, game-specific presentation and
 release configuration belong to pinned consumers:

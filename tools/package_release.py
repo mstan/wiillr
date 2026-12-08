@@ -50,21 +50,25 @@ def members(root: Path, *, path_policy=None) -> dict[str, dict]:
 def require_player_build(products: dict, build: Path, executable: Path | None, *, purpose='release') -> None:
     configuration=products.get('release_configuration',{})
     require(configuration.get('build_type')=='Release','Release packaging requires a Release build')
-    require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
-            'Development and diagnostic builds cannot be released')
-    require(purpose=='review' or (not configuration.get('review_controls',False) and configuration.get('build_kind')!='private-review'),
-            'Private review controls cannot be released')
+    if purpose=='release':
+        require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
+                'Development and diagnostic builds cannot be released')
+    legacy_controls=configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review'
+    require(not legacy_controls or configuration.get('development') is True,
+            'TCP controls require a development build, including private reviews')
     cache=build/'cpu/CMakeCache.txt'
     require(cache.is_file() and sha(cache)==configuration.get('cpu_cache_sha256'),
             'Build configuration changed after compilation')
     if executable is not None:
         require(executable.is_file() and sha(executable)==products.get('native_sha256'),
                 'Native executable differs from the recorded player build')
-        if purpose=='release':
-            # Match only concrete listener literals, never original game bytes.
-            payload=executable.read_bytes()
-            require(not any(marker in payload for marker in LISTENER_MARKERS),
-                    'Release executable contains the private control listener')
+        # Match only concrete listener literals, never original game bytes.
+        payload=executable.read_bytes()
+        listener=any(marker in payload for marker in LISTENER_MARKERS)
+        require(not listener or configuration.get('development') is True,
+                'TCP controls require a development build, including private reviews')
+        require(purpose!='release' or not listener,
+                'Release executable contains the private control listener')
 
 
 def source_revision(root: Path) -> str:
