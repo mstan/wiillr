@@ -15,6 +15,7 @@ typedef struct {
     u32 message,command;
     s32 result;
     u64 ready_at,operations;
+    u64 unsupported_requests,unsupported_devices,unsupported_commands;
     u32 event_message,event_output,event_fd;
     bool event_waiting,event_ready;
     u32 led_mode; /* slot illumination setting: off, dim, bright */
@@ -54,8 +55,9 @@ typedef struct {
     u8 ncd_config[WIILLR_NETWORK_CONFIG_SIZE];
     bool ncd_config_valid;
 } WiiIosNative;
-/* Experimental native service boundary. Only implemented operations may be
- * acknowledged. False stops discovery with the original request intact. */
+/* Native service boundary. Unsupported requests complete with their actual
+ * error, counted separately from successful work. False retains an invalid
+ * transport or memory contract as a terminal failure. */
 void wii_ios_native_init(WiiIosNative*);
 void wii_ios_native_destroy(WiiIosNative*);
 bool wii_ios_native_tick(WiiIosNative*,WiiIpc*,CPUState*);

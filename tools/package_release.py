@@ -37,6 +37,8 @@ from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
 import collect_licenses
 
+LISTENER_MARKERS=(b'wiillr loopback control port=',b'control transport failed')
+
 
 def members(root: Path, *, path_policy=None) -> dict[str, dict]:
     require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
@@ -45,17 +47,28 @@ def members(root: Path, *, path_policy=None) -> dict[str, dict]:
             for name,digest in release_policy.payload(root,path_policy=path_policy).items()}
 
 
-def require_player_build(products: dict, build: Path, executable: Path | None) -> None:
+def require_player_build(products: dict, build: Path, executable: Path | None, *, purpose='release') -> None:
     configuration=products.get('release_configuration',{})
     require(configuration.get('build_type')=='Release','Release packaging requires a Release build')
-    require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
-            'Development and diagnostic builds cannot be released')
+    if purpose=='release':
+        require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
+                'Development and diagnostic builds cannot be released')
+    legacy_controls=configuration.get('review_controls',False) or configuration.get('build_kind')=='private-review'
+    require(not legacy_controls or configuration.get('development') is True,
+            'TCP controls require a development build, including private reviews')
     cache=build/'cpu/CMakeCache.txt'
     require(cache.is_file() and sha(cache)==configuration.get('cpu_cache_sha256'),
             'Build configuration changed after compilation')
     if executable is not None:
         require(executable.is_file() and sha(executable)==products.get('native_sha256'),
                 'Native executable differs from the recorded player build')
+        # Match only concrete listener literals, never original game bytes.
+        payload=executable.read_bytes()
+        listener=any(marker in payload for marker in LISTENER_MARKERS)
+        require(not listener or configuration.get('development') is True,
+                'TCP controls require a development build, including private reviews')
+        require(purpose!='release' or not listener,
+                'Release executable contains the private control listener')
 
 
 def source_revision(root: Path) -> str:
@@ -73,13 +86,17 @@ def source_repository(root: Path) -> str:
 
 
 def package_provenance(products: dict, repo: Path, engine: Path,
-                       compiled_engine: str | None, documentation: str | None) -> dict:
+                       compiled_engine: str | None, documentation: str | None, *, purpose='release', sources=None) -> dict:
     compiled = products.get('engine', {}).get('source_revision') or compiled_engine
     require(bool(compiled and re.fullmatch(r'[0-9a-f]{40}', compiled)),
             'Legacy build receipt needs --compiled-engine-revision; no compilation is needed')
     if compiled_engine:
         require(compiled == compiled_engine, 'Compiled engine override differs from the build receipt')
-    subprocess.run(['git','-C',str(engine),'merge-base','--is-ancestor',compiled,'origin/main'],check=True)
+    sources=sources or {name:release_policy.source_identity(path,detached=name!='title',purpose=purpose)
+        for name,path in (('title',repo),('engine',engine))}
+    compiled_on_default=subprocess.run(['git','-C',str(engine),'merge-base','--is-ancestor',compiled,
+        sources['engine']['default_revision']],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    if purpose=='release':require(compiled_on_default,'Compiled engine is not on default history')
     doc = documentation or source_revision(repo)
     require(bool(re.fullmatch(r'[0-9a-f]{40}', doc)), 'Documentation needs an exact source revision')
     require(subprocess.check_output(['git','-C',str(repo),'rev-parse',doc+'^{tree}'],text=True).strip() ==
@@ -88,7 +105,12 @@ def package_provenance(products: dict, repo: Path, engine: Path,
     compiled_title = products.get('consumer', {}).get('source_revision')
     if compiled_title:
         subprocess.run(['git','-C',str(repo),'merge-base','--is-ancestor',compiled_title,doc],check=True)
-    return {'compiled': {'title': compiled_title, 'engine': compiled,
+    compiled_title_on_default=bool(compiled_title) and subprocess.run(['git','-C',str(repo),'merge-base',
+        '--is-ancestor',compiled_title,sources['title']['default_revision']],
+        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+    return {'purpose':purpose,'publishable':purpose=='release','packaging_sources':sources,
+            'compiled': {'title': compiled_title, 'engine': compiled,
+                         'engine_on_default_history':compiled_on_default,'title_on_default_history':compiled_title_on_default,
                          'providers': {name: item['revision'] for name,item in products.get('providers',{}).items()},
                          'executable_sha256': products.get('native_sha256'),
                          'configuration': products['release_configuration']},
@@ -152,14 +174,15 @@ def main(argv=None):
     parser.add_argument("--product-file", type=Path, help="Consumer-owned product.json")
     parser.add_argument('--compiled-engine-revision', help='Exact engine source revision for an older build receipt')
     parser.add_argument('--documentation-revision', help='Exact documentation commit; its tree must match --repo')
+    parser.add_argument('--purpose', choices=('release','review'), default='release')
     args = parser.parse_args(argv)
     product = load_product(args.product_file, args.product)
     require(args.platform is not None, "Supply --platform for this packaging host")
     require(re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+_-]*", args.version), "Invalid release version")
     repo = (args.repo or (args.product_file.parent if args.product_file else Path(__file__).resolve().parents[1])).resolve()
-    release_policy.default_source(repo)
     engine = Path(__file__).resolve().parents[1]
-    if engine != repo:release_policy.default_source(engine,detached=True)
+    sources={name:release_policy.source_identity(path,detached=name!='title',purpose=args.purpose)
+        for name,path in (('title',repo),('engine',engine))}
     build = args.build_dir.resolve(); output = args.output_dir.resolve()
     require(args.arch != "universal" or args.platform == "macos", "Universal packaging is macOS-only")
     inputs = args.inputs_dir.resolve() if args.inputs_dir else None
@@ -167,8 +190,9 @@ def main(argv=None):
     require(metadata.is_file(), f"Missing explicit build metadata: {metadata}")
     products = json.loads(metadata.read_text(encoding="utf-8"))
     if args.product!='wiillr':require(args.native_exe is not None,'Game packaging needs its native executable')
-    require_player_build(products,build,args.native_exe)
-    provenance = package_provenance(products,repo,engine,args.compiled_engine_revision,args.documentation_revision)
+    require_player_build(products,build,args.native_exe,purpose=args.purpose)
+    provenance = package_provenance(products,repo,engine,args.compiled_engine_revision,args.documentation_revision,
+        purpose=args.purpose,sources=sources)
     def path(value):
         p = Path(value); return p.resolve() if p.is_absolute() else (build / p).resolve()
     require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
@@ -194,7 +218,7 @@ def main(argv=None):
     require(licenses.is_dir(), "Missing prepared runtime licenses_dir in build-products.json")
     output.mkdir(parents=True, exist_ok=True)
     suffix = ".tar.gz" if args.platform == "linux" else ".zip"
-    artifact = output / f"{product["archive_prefix"]}-{args.platform}-{args.arch}-v{args.version}{suffix}"
+    artifact = output / f"{product["archive_prefix"]}-{args.platform}-{args.arch}-v{args.version}{'.review' if args.purpose=='review' else ''}{suffix}"
     with tempfile.TemporaryDirectory(prefix=f".{args.product}-stage-", dir=output) as scratch:
         title = product["name"]
         stage = Path(scratch) / title

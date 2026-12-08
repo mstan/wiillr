@@ -56,6 +56,11 @@ option(WIILLR_DEVELOPMENT "Build development listeners and coverage QA products"
 if(WIILLR_PRODUCT_CMAKE)
   include("${WIILLR_PRODUCT_CMAKE}")
 endif()
+if(WIILLR_DEVELOPMENT)
+  set(_wiillr_control_source src/control.cpp)
+else()
+  set(_wiillr_control_source src/control_stub.c)
+endif()
 add_library(wii_diagnostics STATIC src/diagnostics.cpp)
 target_include_directories(wii_diagnostics PUBLIC include ${WIILLR_CORE_SOURCE_DIR}/include)
 target_link_libraries(wii_diagnostics PRIVATE recomp-diagnostics-core::core recomp-persistence-core::core)
@@ -155,7 +160,7 @@ target_include_directories(wii_peripherals PUBLIC include ${WIILLR_CORE_SOURCE_D
 target_link_libraries(wii_peripherals PUBLIC gcn_runtime_core)
 add_library(wii_boot STATIC src/boot.c src/dol.c src/disc.cpp src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
-  src/control.cpp src/pacing.cpp
+  ${_wiillr_control_source} src/pacing.cpp
   ${WIILLR_CORE_SOURCE_DIR}/src/host_audio.c
   ${WIILLR_CORE_SOURCE_DIR}/src/pi.c ${WIILLR_CORE_SOURCE_DIR}/src/mi.c ${WIILLR_CORE_SOURCE_DIR}/src/vi.c
   ${WIILLR_CORE_SOURCE_DIR}/src/ai.c ${WIILLR_CORE_SOURCE_DIR}/src/exi.c
@@ -360,10 +365,13 @@ add_executable(wiillr-discover src/discover.c)
 target_compile_definitions(wiillr-discover PRIVATE GCN_COST_RING_ENABLED=$<BOOL:${GCN_COST_RING}>)
 target_compile_definitions(wiillr-discover PRIVATE WIILLR_SCHED_DEADLINE=$<STREQUAL:${WIILLR_SCHED},deadline>)
 target_link_libraries(wiillr-discover PRIVATE wii_boot)
-add_test(NAME wii_live_control COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_control.py" "$<TARGET_FILE:wiillr-discover>")
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+if(WIILLR_DEVELOPMENT)
+  add_test(NAME wii_live_control COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_control.py" "$<TARGET_FILE:wiillr-discover>")
+endif()
+if(WIILLR_DEVELOPMENT AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   add_executable(test_wii_control_host tests/test_control_host.cpp)
+  target_compile_definitions(test_wii_control_host PRIVATE WIILLR_DEVELOPMENT=1)
   target_include_directories(test_wii_control_host PRIVATE include
     ${WIILLR_CORE_SOURCE_DIR}/include ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
   target_compile_options(test_wii_control_host PRIVATE -UNDEBUG -ffunction-sections -fdata-sections)
