@@ -365,10 +365,13 @@ add_executable(wiillr-discover src/discover.c)
 target_compile_definitions(wiillr-discover PRIVATE GCN_COST_RING_ENABLED=$<BOOL:${GCN_COST_RING}>)
 target_compile_definitions(wiillr-discover PRIVATE WIILLR_SCHED_DEADLINE=$<STREQUAL:${WIILLR_SCHED},deadline>)
 target_link_libraries(wiillr-discover PRIVATE wii_boot)
-add_test(NAME wii_live_control COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_control.py" "$<TARGET_FILE:wiillr-discover>")
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+if(WIILLR_DEVELOPMENT)
+  add_test(NAME wii_live_control COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_control.py" "$<TARGET_FILE:wiillr-discover>")
+endif()
+if(WIILLR_DEVELOPMENT AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   add_executable(test_wii_control_host tests/test_control_host.cpp)
+  target_compile_definitions(test_wii_control_host PRIVATE WIILLR_DEVELOPMENT=1)
   target_include_directories(test_wii_control_host PRIVATE include
     ${WIILLR_CORE_SOURCE_DIR}/include ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
   target_compile_options(test_wii_control_host PRIVATE -UNDEBUG -ffunction-sections -fdata-sections)
