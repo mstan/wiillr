@@ -37,6 +37,8 @@ from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
 import collect_licenses
 
+LISTENER_MARKERS=(b'wiillr loopback control port=',b'control transport failed')
+
 
 def members(root: Path, *, path_policy=None) -> dict[str, dict]:
     require(getattr(release_policy,'PAYLOAD_POLICY_VERSION',0)>=3,
@@ -50,7 +52,7 @@ def require_player_build(products: dict, build: Path, executable: Path | None, *
     require(configuration.get('build_type')=='Release','Release packaging requires a Release build')
     require(all(configuration.get(name) is False for name in ('development','diagnostic_rings','cost_ring')),
             'Development and diagnostic builds cannot be released')
-    require(purpose=='review' or not configuration.get('review_controls',False),
+    require(purpose=='review' or (not configuration.get('review_controls',False) and configuration.get('build_kind')!='private-review'),
             'Private review controls cannot be released')
     cache=build/'cpu/CMakeCache.txt'
     require(cache.is_file() and sha(cache)==configuration.get('cpu_cache_sha256'),
@@ -58,6 +60,11 @@ def require_player_build(products: dict, build: Path, executable: Path | None, *
     if executable is not None:
         require(executable.is_file() and sha(executable)==products.get('native_sha256'),
                 'Native executable differs from the recorded player build')
+        if purpose=='release':
+            # Match only concrete listener literals, never original game bytes.
+            payload=executable.read_bytes()
+            require(not any(marker in payload for marker in LISTENER_MARKERS),
+                    'Release executable contains the private control listener')
 
 
 def source_revision(root: Path) -> str:

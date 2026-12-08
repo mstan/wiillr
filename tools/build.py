@@ -479,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
     products['release_configuration']={'build_type':settings['CMAKE_BUILD_TYPE'],
         'development':enabled('WIILLR_DEVELOPMENT'),
         'review_controls':enabled('WIILLR_REVIEW_CONTROLS'),
+        'build_kind':'development' if enabled('WIILLR_DEVELOPMENT') else 'private-review' if enabled('WIILLR_REVIEW_CONTROLS') else 'player',
         'diagnostic_rings':enabled('GCN_DIAGNOSTIC_RINGS'),
         'cost_ring':enabled('GCN_COST_RING'),'cpu_cache_sha256':digest(cache_path)}
     if game:products['native_sha256']=digest(Path(products['native_exe']))
