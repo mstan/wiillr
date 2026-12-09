@@ -40,6 +40,9 @@ const u8* instruction(CPUState* cpu,u32 address) {
 }
 }
 extern "C" bool wii_guest_execute(CPUState* cpu,WiiGuestCode code,void* user) {
+#if GCN_COST_RING_ENABLED
+    gcn_cost_renderer_scope_invalidate(GCN_COST_RENDERER_GUEST);
+#endif
     if(active_cpu==cpu){code(cpu,user);return true;}
     Invocation scope(cpu);
     try {code(cpu,user);return true;}

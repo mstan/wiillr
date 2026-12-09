@@ -14,6 +14,7 @@
 #include "wiillr/diagnostics.h"
 #include "wiillr/host_session.h"
 #include "wiillr/guest_fault.h"
+#include "wiillr/review_hook.h"
 #ifdef RECOMP_LAUNCHER
 #include "wiillr/launcher.h"
 #include "wiillr/package.h"
@@ -97,11 +98,14 @@ static bool write_cost_report(const CPUState* cpu,const WiiMachine* machine,cons
                     "\"static_native_cpu\":%s,\"native_ios\":%s,\"native_chain\":%s,"
                     "\"scripted_input\":%s,\"live_input\":%s,"
                     "\"guest_attribution\":\"whole-program-unclassified\","
+                    "\"renderer_classifier_registered\":%s,"
+                    "\"renderer_exclusion\":\"certified-synchronous-execution-only\","
                     "\"picture_marker\":\"submitted-native-display-copy-publication\"},"
                     "\"run_end\":{\"cycles\":%llu,\"vi_fields\":%llu,\"halted\":%s},\"cost\":",
                     static_native_cpu,WIILLR_IOS_NATIVE?"true":"false",
                     native_chain,gx->scripted_input?"true":"false",
                     gx->visible && !gx->scripted_input?"true":"false",
+                    wii_review_hook_classifier_registered()?"true":"false",
                     (unsigned long long)cpu->cycles,(unsigned long long)machine->fields,
                     cpu->halted?"true":"false");
             gcn_cost_write_json(output,GCN_COST_RING_CAPACITY);
