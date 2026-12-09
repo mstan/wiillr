@@ -74,6 +74,44 @@ static int dump(const char* path, const void* bytes, size_t size) {
     return ok;
 }
 
+static bool write_cost_report(const CPUState* cpu,const WiiMachine* machine,const WiiGx* gx) {
+#if GCN_COST_RING_ENABLED
+    const char* path=getenv("WIILLR_COST_REPORT");
+    const bool requested=path && *path;
+    bool saved=!requested;
+    if(requested) {
+        FILE* output=fopen(path,"wb");
+        if(!output)perror("Cannot open review cost report");
+        else {
+            fprintf(output,"{\"path_audit\":{\"cost_ring\":true,\"collection\":\"review-only\","
+                    "\"static_native_cpu\":%s,\"native_ios\":%s,\"native_chain\":%s,"
+                    "\"scripted_input\":%s,\"live_input\":%s,"
+                    "\"guest_attribution\":\"whole-program-unclassified\","
+                    "\"picture_marker\":\"submitted-native-display-copy-publication\"},"
+                    "\"run_end\":{\"cycles\":%llu,\"vi_fields\":%llu,\"halted\":%s},\"cost\":",
+                    WIILLR_PPC_STATIC?"true":"false",WIILLR_IOS_NATIVE?"true":"false",
+                    WIILLR_NATIVE_CHAIN?"true":"false",gx->scripted_input?"true":"false",
+                    gx->visible && !gx->scripted_input?"true":"false",
+                    (unsigned long long)cpu->cycles,(unsigned long long)machine->fields,
+                    cpu->halted?"true":"false");
+            gcn_cost_write_json(output,GCN_COST_RING_CAPACITY);
+            fputs("}\n",output);
+            saved=!ferror(output);
+            if(fclose(output))saved=false;
+            if(!saved)fprintf(stderr,"Cannot finish review cost report\n");
+        }
+    }
+    printf("{\"cost_observability\":{\"enabled\":true,\"capacity\":%u,"
+           "\"report_requested\":%s,\"report_saved\":%s}}\n",
+           GCN_COST_RING_CAPACITY,requested?"true":"false",saved && requested?"true":"false");
+    return saved;
+#else
+    (void)cpu;(void)machine;(void)gx;
+    printf("{\"cost_observability\":{\"enabled\":false,\"reason\":\"compiled-off\"}}\n");
+    return true;
+#endif
+}
+
 typedef struct {u64 at;WiiBluetoothInput input;} InputEvent;
 static int load_inputs(InputEvent* events,unsigned capacity) {
     const char* path=getenv("WIILLR_INPUT_SCRIPT");if(!path)return 0;
@@ -684,6 +722,9 @@ static int run(int argc, char** argv) {
             cpu.exception = 0;
         }
     }
+    /* Export completed review intervals before capture/teardown adds host work.
+     * The ring explicitly discloses any unflushed partial final interval. */
+    const bool cost_saved=write_cost_report(&cpu,&machine,&gx);
     /* Kernel file I/O cannot fault guarded resident pages back into RAM.
      * A complete snapshot is an explicit CPU observer of every MEM1 byte. */
     const bool dump_requested=argv[3] && *argv[3];
@@ -790,7 +831,7 @@ static int run(int argc, char** argv) {
     gcn_di_free(&machine.di);
     wii_disc_close(disc);
     cpu_free(&cpu);
-    return !saved ? 2 : cpu.halted ? 1 : 0;
+    return !saved || !cost_saved ? 2 : cpu.halted ? 1 : 0;
 }
 int main(int argc,char** argv) {
 #if WIILLR_IOS_LLE

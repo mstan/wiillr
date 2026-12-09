@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/gx.h"
+#include "debug/cost_ring.h"
 #include "wiillr/pointer.h"
 #include "wiillr/remote_input.h"
 #include "wiillr/fs.h"
@@ -278,6 +279,10 @@ bool wii_gx_tick(WiiGx* g) {
         }
     }
     GcnllrNativeGxStatus status={0};g->api->status(&status);
+#if GCN_COST_RING_ENABLED
+    /* Submitted display generations, without reading GPU pixels back. */
+    gcn_cost_note_output_publication(status.display_copies);
+#endif
     g->quit=status.quit!=0;
     if(g->quit)return !status.failed;
     const bool live_input=g->visible && !g->scripted_input;
