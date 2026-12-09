@@ -76,6 +76,16 @@ static int dump(const char* path, const void* bytes, size_t size) {
 
 static bool write_cost_report(const CPUState* cpu,const WiiMachine* machine,const WiiGx* gx) {
 #if GCN_COST_RING_ENABLED
+#if WIILLR_PPC_STATIC
+    const char* static_native_cpu="true";
+#else
+    const char* static_native_cpu="false";
+#endif
+#if WIILLR_NATIVE_CHAIN
+    const char* native_chain="true";
+#else
+    const char* native_chain="false";
+#endif
     const char* path=getenv("WIILLR_COST_REPORT");
     const bool requested=path && *path;
     bool saved=!requested;
@@ -89,8 +99,8 @@ static bool write_cost_report(const CPUState* cpu,const WiiMachine* machine,cons
                     "\"guest_attribution\":\"whole-program-unclassified\","
                     "\"picture_marker\":\"submitted-native-display-copy-publication\"},"
                     "\"run_end\":{\"cycles\":%llu,\"vi_fields\":%llu,\"halted\":%s},\"cost\":",
-                    WIILLR_PPC_STATIC?"true":"false",WIILLR_IOS_NATIVE?"true":"false",
-                    WIILLR_NATIVE_CHAIN?"true":"false",gx->scripted_input?"true":"false",
+                    static_native_cpu,WIILLR_IOS_NATIVE?"true":"false",
+                    native_chain,gx->scripted_input?"true":"false",
                     gx->visible && !gx->scripted_input?"true":"false",
                     (unsigned long long)cpu->cycles,(unsigned long long)machine->fields,
                     cpu->halted?"true":"false");
