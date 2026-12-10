@@ -2,6 +2,9 @@
 #include "wiillr/machine.h"
 #include "wiillr/guest_fault.h"
 #include "debug/cost_ring.h"
+#if GCN_COST_RING_ENABLED
+#include <math.h>
+#endif
 #include "cpu/timing.h"
 #include "memory/memory.h"
 #ifdef WIILLR_MACHINE_POLICY
@@ -314,6 +317,10 @@ static void vi_interrupt(void* user, int asserted) {
 static void vi_field(void* user, double period) {
     WiiMachine* m=user;
     ++m->fields;
+#if GCN_COST_RING_ENABLED
+    /* VI announces the interval starting here; the ring carries its phase. */
+    gcn_cost_note_vi_boundary(isfinite(period) && period>0 ? (u64)(period*1000000000.0+0.5):0);
+#endif
     wii_pacing_on_field(&m->pacing,period);
 }
 static void ai_interrupt(void* user, int asserted) {

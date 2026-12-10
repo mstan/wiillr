@@ -5,6 +5,7 @@
 #include "wiillr/network_profile.h"
 #include "peripherals_internal.h"
 #include "memory/memory.h"
+#include "debug/cost_ring.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,6 +109,9 @@ static bool network_ready(WiiIosNative* ios) {
     ios->network=q?q->network:NULL;unlock_requests();return ios->network!=NULL;
 }
 bool wii_ios_native_request(WiiIosNative* owner,u32 message,u64 cycles) {
+#if GCN_COST_RING_ENABLED
+    gcn_cost_renderer_scope_invalidate(GCN_COST_RENDERER_IOS);
+#endif
     if(!owner || cycles>UINT64_MAX-6000)return false;
     lock_requests();IpcRequests* q=find_requests(owner);
     if(!q) {
@@ -1189,6 +1193,9 @@ static void tick_host(CPUState* cpu,void* user) {
     IosTick* request=user;request->ok=tick_device(request->ios,request->ipc,cpu);
 }
 bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
+#if GCN_COST_RING_ENABLED
+    gcn_cost_renderer_scope_invalidate(GCN_COST_RENDERER_IOS);
+#endif
     IosTick request={ios,ipc,false};
     const bool bus_ok=wii_host_execute(cpu,tick_host,&request);
     if(!bus_ok)fprintf(stderr,"native IOS device bus error while servicing a reply\n");

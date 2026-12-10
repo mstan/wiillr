@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wiillr/pacing.h"
+#include "debug/cost_ring.h"
 #if WIILLR_PACING_FIELD
 #include <chrono>
 #include <cmath>
@@ -59,10 +60,24 @@ void wii_pacing_on_field(WiiPacing* pacing,double period_seconds) {
     const auto ticks=duration_cast<duration<int64_t,std::ratio<1,10000000>>>(remaining).count();
     LARGE_INTEGER due;
     due.QuadPart=-ticks;
-    if(timer.handle && ticks>0 && SetWaitableTimer(timer.handle,&due,0,nullptr,nullptr,FALSE) &&
-       WaitForSingleObject(timer.handle,INFINITE)==WAIT_OBJECT_0)return;
+    if(timer.handle && ticks>0 && SetWaitableTimer(timer.handle,&due,0,nullptr,nullptr,FALSE)) {
+#if GCN_COST_RING_ENABLED
+        const auto wait_started=Clock::now();
+#endif
+        const DWORD result=WaitForSingleObject(timer.handle,INFINITE);
+#if GCN_COST_RING_ENABLED
+        gcn_cost_note_pacing_wait_ns(u64(duration_cast<nanoseconds>(Clock::now()-wait_started).count()));
+#endif
+        if(result==WAIT_OBJECT_0)return;
+    }
+#endif
+#if GCN_COST_RING_ENABLED
+    const auto wait_started=Clock::now();
 #endif
     std::this_thread::sleep_until(target);
+#if GCN_COST_RING_ENABLED
+    gcn_cost_note_pacing_wait_ns(u64(duration_cast<nanoseconds>(Clock::now()-wait_started).count()));
+#endif
 #else
     (void)pacing;
     (void)period_seconds;

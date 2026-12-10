@@ -6,11 +6,11 @@
 #include "cpu/overlay_binding.h"
 #include "cpu/native_code.h"
 #include "cpu/native_candidate.h"
+#include "debug/cost_ring.h"
 #include <stdio.h>
 #include <string.h>
 #if WIILLR_NATIVE_CHAIN
 #include "cpu/native_chain.h"
-#include "debug/cost_ring.h"
 #endif
 #ifndef WIILLR_NATIVE_EXTERNAL_TABLES
 #include "overlay_module_tables.inc"
@@ -74,6 +74,9 @@ static void install_hook_pages(void) {
 }
 const GcnOverlayModule* wii_native_module(void){return &module;}
 bool gcn_overlay_call(CPUState* cpu,u32 address){
+#if GCN_COST_RING_ENABLED
+    gcn_cost_renderer_scope_invalidate(GCN_COST_RENDERER_GUEST);
+#endif
     if(!cpu || !cpu->ram)return false;
     u32 page;
     const int slot=binding_slot(address,&page);
