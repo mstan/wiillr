@@ -143,8 +143,8 @@ static int launcher_run_window(const char* title,RecompLauncherCSettings* io,
         fprintf(stderr,"launcher: mod catalog unavailable (%s); title mods only\n",wii_mod_catalog_error());
     }
     const int action=recomp_launcher_run_window(title,io,&shown,assets,image,out,capacity);
-    if(catalog && action==RECOMP_LAUNCHER_RESULT_LAUNCH) {
-        (void)wii_mod_catalog_activate();
+    if(catalog) {
+        if(action==RECOMP_LAUNCHER_RESULT_LAUNCH)(void)wii_mod_catalog_activate();
         const int view=wii_mod_catalog_view();
         if(view>=0)io->aspect_index=view;
     }

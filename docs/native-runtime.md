@@ -24,9 +24,17 @@ them. New image selections default to read only. Clear Read only to allow guest
 writes, and use Eject to flush and detach an image. Selections persist in the
 same preferences directory as the launcher settings.
 
-Wii Menu Mods contains system features. Mega Man 9 has a separate launcher with
-its own game and DLC controls. Fresh launcher settings use Fit to screen;
-existing choices and the window geometry survive title handoffs. F1 opens
+Every launcher's Mods tab lists the engine catalog first, then the title's own
+features. The catalog uses recomp-mod-core under `<user dir>/mods`: `.rmod`
+package import, persisted selections (`state.toml`) and plugin activation.
+The engine's **Widescreen** package is on by default with Fit to screen. It
+sets the console's own display aspect (SYSCONF `IPL.AR`, 16:9) each time a
+title starts. Only that byte changes, after the settings container parses,
+and the file is replaced atomically. Turned off, titles start in 4:3 and the
+window returns to the 4:3 view. Titles whose renderer implements fixed views
+(Mega Man 9) also offer 16:9 and 21:9. Widescreen replaces the former
+Settings view control. Mega Man 9 has a separate launcher with its own game
+and DLC controls. The window geometry survives title handoffs. F1 opens
 in-session settings. Keyboard HOME defaults to A and can be rebound under
 Controller; this is separate from typing through the USB keyboard peripheral.
 Direct-to-game packages disable the original Wii HOME overlay by default.
@@ -158,8 +166,11 @@ positional command-line QA remains supported.
 
 Window scale, fullscreen and audio settings use the shared launcher INI store
 under the platform's per-user Mega Man 9 preferences directory. An existing
-`WIILLR_USER_DIR` overrides that directory. `GCN_AUDIO=0` and
-`GCN_AUDIO_MUTE=1` remain available for silent automation. Native NAND saves
+`WIILLR_USER_DIR` overrides that directory. Host audio delivers the guest's
+AI DMA PCM through recomp-audio-core to an SDL3 output stream at the device
+rate. Delivery never blocks the guest: VI field pacing (recomp-presentation-
+core's frame pacer) owns the cadence, and the bridge absorbs clock drift.
+`GCN_AUDIO=0` and `GCN_AUDIO_MUTE=1` remain available for silent automation. Native NAND saves
 stay in their existing profile. Keyboard/gamepad source, device selection,
 deadzone and button remaps reach gameplay and persist in the same INI store.
 The original D-pad assignments also accept the left stick; remapping or
@@ -167,9 +178,9 @@ unbinding a direction removes that alias. Mouse IR and its A/B buttons remain
 available. F1 opens the shared settings during play. The game pauses behind
 them; Resume or closing the settings window returns to the same point, while
 Quit Game exits. Display, input and host volume edits persist and apply when
-resuming. With the native MM9 frame provider, View offers Original 4:3, 16:9,
-21:9 and adaptive Fit to screen. Fresh settings default to Fit to screen;
-explicit saved choices persist. Resume preserves a manually resized window.
+resuming. With the native MM9 frame provider, Mods > Widescreen offers adaptive
+Fit to screen, 16:9 and 21:9; turned off, the view is Original 4:3. Fresh
+selections default to Fit to screen; saved choices persist. Resume preserves a manually resized window.
 The standard foreground loader's margins read mutable world metatiles directly,
 with level rectangle bounds. Other layers use the game's cached maps. A native
 animation emitter preserves the CPU-visible sprite queue while retaining full
