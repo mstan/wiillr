@@ -5,6 +5,7 @@ import hashlib,json,os,re,subprocess,sys
 from pathlib import Path
 from build import ROOT,digest,find_tool,run
 from product import load
+import menu_setup
 
 DONORS={
     'recompcore':'https://github.com/chrissotraidis/RecompCore.git',
@@ -95,6 +96,8 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
         for program in programs:
             content,tmd,metadata=boot_content(system,program['title_id'])
             directory_programs.append({'title_id':program['title_id'],'boot_sha256':digest(content),'tmd_sha256':digest(tmd)})
+            if program['boot_sha1']==menu_setup.BOOT:
+                directory_programs[-1]['setup_sha256']=[digest(p) for p in menu_setup.inputs(system,content,metadata)]
             if program['program']:
                 item=next(c for c in metadata['contents'] if c['index']==program['program']['content_index'])
                 path=content.parent/(item['id']+'.app')
@@ -102,8 +105,8 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
     source_identity={'path':str(source),'sha256':digest(source) if source.is_file() else None,
                      'system_sha256':digest(system) if system.is_file() else None,
                      'programs':programs,'directory_programs':directory_programs,
-                     'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py')}}
-    if any((entry.get('program') or {}).get('compression') == 'lz11' for entry in programs):
+                     'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py','menu_setup.py')}}
+    if any(entry['boot_sha1']==menu_setup.BOOT or (entry.get('program') or {}).get('compression') == 'lz11' for entry in programs):
         core = Path(os.environ.get('WIILLR_COMPRESSION_SOURCE_DIR', ROOT / 'external/recomp-compression-core'))
         bindings = directory / 'compression'
         subprocess.run([sys.executable, '-B', str(core / 'tools/build_decoder.py'),
@@ -184,6 +187,9 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
                 content_program=content.parent/(item['id']+'.app');raw=content_program.read_bytes()
                 if len(raw)!=item['size'] or hashlib.sha1(raw).hexdigest()!=item['sha1']:raise ValueError('Original executable differs from its metadata')
                 original_bytes=decode_program(raw,program['program'])
+            if expected_boot==menu_setup.BOOT:
+                setup_paths=menu_setup.inputs(nand,content,metadata)
+                boots.extend(['--menu-setup',*map(str,menu_setup.extract(setup_paths,destination))])
             boot.write_bytes(original_bytes)
             original={'kind':'nand','title_id':metadata['title_id'],'tmd_sha256':digest(tmd),'boot_sha256':digest(boot)}
         originals.append(original);boots.extend(['--dol',str(boot)])
