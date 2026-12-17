@@ -15,6 +15,7 @@
 #include "sha256.h"
 #include "wiillr/audio_host.h"
 #include "wiillr/mod_catalog.h"
+#include <recomp_mod/sha256.h>
 #include <recomp_persistence/atomic_file.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -102,6 +103,38 @@ static bool launch_devices_ready(const RecompLauncherCGameInfo* game) {
 /* Every launcher window, including the title policy's and the in-session one,
  * shows the engine mod catalog (recomp-mod-core) before the title's own mods.
  * The engine's Widescreen package replaces the Settings aspect control. */
+/* The catalog targets the original image's SHA-256. A title that accepts
+ * exactly one image already holds its verified identity. Otherwise the image
+ * is hashed in bounded chunks (disc images are gigabytes) and the digest is
+ * kept for this process while the file's path, size and time are unchanged. */
+static bool image_identity(const RecompLauncherCGameInfo* game,const char* image,unsigned char sha[32]) {
+    static const unsigned char zero[32];
+    const bool known=game->known_sha256 && game->num_known_sha256>0 && memcmp(game->known_sha256[0],zero,32);
+    if(known && game->num_known_sha256==1){memcpy(sha,game->known_sha256[0],32);return true;}
+    SDL_PathInfo info;
+    if(!image || !*image || !SDL_GetPathInfo(image,&info) || info.type!=SDL_PATHTYPE_FILE) {
+        if(!known)return false;
+        memcpy(sha,game->known_sha256[0],32);return true;
+    }
+    static struct {char path[32768];Uint64 size;SDL_Time modified;unsigned char sha[32];bool valid;} cached;
+    if(cached.valid && !strcmp(cached.path,image) && cached.size==info.size && cached.modified==info.modify_time) {
+        memcpy(sha,cached.sha,32);return true;
+    }
+    SDL_IOStream* file=SDL_IOFromFile(image,"rb");
+    if(!file)return false;
+    static uint8_t chunk[1u<<16];rmod_sha256_state state;rmod_sha256_init(&state);
+    size_t count;
+    while((count=SDL_ReadIO(file,chunk,sizeof chunk))>0)rmod_sha256_update(&state,chunk,count);
+    const bool complete=SDL_GetIOStatus(file)==SDL_IO_STATUS_EOF;
+    SDL_CloseIO(file);
+    if(!complete)return false;
+    rmod_sha256_final(&state,sha);
+    if(strlen(image)<sizeof cached.path) {
+        strcpy(cached.path,image);cached.size=info.size;cached.modified=info.modify_time;
+        memcpy(cached.sha,sha,32);cached.valid=true;
+    }
+    return true;
+}
 static bool mod_catalog_target(const RecompLauncherCGameInfo* game,const char* image,
                                char* directory,size_t capacity,char* id,size_t id_capacity,unsigned char sha[32]) {
     if(!game || !game->config_path || !game->name || !*game->name)return false;
@@ -117,15 +150,7 @@ static bool mod_catalog_target(const RecompLauncherCGameInfo* game,const char* i
     }
     while(n && id[n-1]=='-')--n;
     id[n]=0;if(!n)return false;
-    size_t size=0;void* original=image && *image?SDL_LoadFile(image,&size):NULL;
-    if(original) {
-        recompui_sha256_compute(original,size,sha);SDL_free(original);return true;
-    }
-    static const unsigned char zero[32];
-    if(game->known_sha256 && game->num_known_sha256>0 && memcmp(game->known_sha256[0],zero,32)) {
-        memcpy(sha,game->known_sha256[0],32);return true;
-    }
-    return false;
+    return image_identity(game,image,sha);
 }
 static int launcher_run_window(const char* title,RecompLauncherCSettings* io,
     const RecompLauncherCGameInfo* game,const char* assets,const char* image,char* out,size_t capacity) {
