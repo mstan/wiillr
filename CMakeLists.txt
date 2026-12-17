@@ -53,6 +53,7 @@ add_subdirectory("${WIILLR_DIAGNOSTICS_SOURCE_DIR}" shared-diagnostics)
 add_subdirectory("${WIILLR_PERSISTENCE_SOURCE_DIR}" shared-persistence)
 # Shared host presentation (frame pacing, PNG capture) and audio delivery.
 set(WIILLR_PRESENTATION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-presentation-core" CACHE PATH "Shared presentation provider")
+set(WIILLR_COMPRESSION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-compression-core" CACHE PATH "Shared program decoder")
 set(WIILLR_AUDIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-audio-core" CACHE PATH "Shared audio provider")
 set(WIILLR_MOD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-mod-core" CACHE PATH "Shared mod provider")
 # Only the core's header-only pacing and PNG interfaces are used here.
@@ -234,6 +235,28 @@ target_compile_definitions(wii_fs PRIVATE WIILLR_IOS_NATIVE=$<STREQUAL:${WIILLR_
 target_sources(wii_boot PRIVATE src/program.cpp)
 set(WIILLR_ORIGINAL_PROGRAMS "" CACHE FILEPATH "Consumer original-program identities")
 if(WIILLR_ORIGINAL_PROGRAMS)
+  # The fourth field in the generated identity table declares an LZ11 program.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WIILLR_ORIGINAL_PROGRAMS}")
+  file(STRINGS "${WIILLR_ORIGINAL_PROGRAMS}" _lz11_rows REGEX ",true,")
+  if(_lz11_rows)
+    add_subdirectory("${WIILLR_COMPRESSION_SOURCE_DIR}" shared-compression)
+    target_link_libraries(wii_boot PRIVATE recomp-compression::core)
+    set_property(SOURCE src/program.cpp APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_LZ11=1)
+    if(WIN32)
+      set(_decoder_bin "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+      if(NOT _decoder_bin)
+        set(_decoder_bin "${CMAKE_CURRENT_BINARY_DIR}")
+      endif()
+      add_custom_target(wii_stage_compression
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_decoder_bin}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "$<TARGET_FILE:recomp-compression::core>" "${_decoder_bin}" VERBATIM)
+      add_dependencies(wii_stage_compression recomp_compression_build)
+      add_dependencies(wii_boot wii_stage_compression)
+    endif()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/compression-library.txt"
+         CONTENT "$<TARGET_FILE:recomp-compression::core>")
+  endif()
   set_property(SOURCE src/program.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     "WIILLR_ORIGINAL_PROGRAMS=\"${WIILLR_ORIGINAL_PROGRAMS}\"")
 endif()

@@ -362,11 +362,12 @@ def main(argv: list[str] | None = None) -> int:
     initial = ["-DWIILLR_RELEASE_PRODUCT=" + args.product,
                "-DWIILLR_RELEASE_INPUTS=" + (inputs.as_posix() if inputs else ""),
                "-C", str(ROOT / "cmake/ReleaseBuild.cmake")]
+    compressed = False
     product_definition = ["-DWIILLR_PRODUCT_CMAKE=" + product["cmake"]] if game else []
     if game:
         from runtime_programs import write_program_table
         program_table = build / 'original-programs.inc'
-        write_program_table(product, providers, inputs, program_table)
+        compressed = write_program_table(product, providers, inputs, program_table)
         product_definition.append('-DWIILLR_ORIGINAL_PROGRAMS=' + program_table.as_posix())
     if game and product.get('cover'):
         product_definition.append('-DWIILLR_COVER_ART='+product['cover'])
@@ -446,6 +447,10 @@ def main(argv: list[str] | None = None) -> int:
             if companion is None:
                 raise ValueError("Dawn runtime companion was not found: " + name)
             products["runtime_libraries"].append(str(companion.resolve()))
+    if compressed:
+        decoder = Path((cpu / "compression-library.txt").read_text()).resolve(strict=True)
+        products["runtime_libraries"].append(str(decoder))
+        products["dependency_dirs"].append(str(decoder.parent))
     licenses = build / "licenses"
     licenses.mkdir(exist_ok=True)
     if inputs and (inputs / "LICENSES").is_dir():

@@ -14,9 +14,9 @@ DONORS={
 def decode_program(raw:bytes,description:dict)->bytes:
     if hashlib.sha1(raw).hexdigest()!=description['sha1']:raise ValueError('Unsupported original program content')
     if description.get('compression')=='lz11':
-        from nintendo_lz import decompress
+        from recomp_compression import LZ11, decode
         if not raw or raw[0]!=0x11:raise ValueError('Original program compression differs')
-        return decompress(raw)
+        return decode(LZ11, raw, 64 << 20)[0]
     if description.get('compression') is None:return raw
     raise ValueError('Unsupported program compression')
 
@@ -102,7 +102,17 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
     source_identity={'path':str(source),'sha256':digest(source) if source.is_file() else None,
                      'system_sha256':digest(system) if system.is_file() else None,
                      'programs':programs,'directory_programs':directory_programs,
-                     'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py','nintendo_lz.py')}}
+                     'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py')}}
+    if any((entry.get('program') or {}).get('compression') == 'lz11' for entry in programs):
+        core = Path(os.environ.get('WIILLR_COMPRESSION_SOURCE_DIR', ROOT / 'external/recomp-compression-core'))
+        bindings = directory / 'compression'
+        subprocess.run([sys.executable, '-B', str(core / 'tools/build_decoder.py'),
+                        '--target-dir', str(directory / 'cpu/shared-compression/cargo'),
+                        '--python-dir', str(bindings)], check=True)
+        sys.path.insert(0, str(bindings))
+        import recomp_compression
+        source_identity["generator_sha256"]["compression_binding"] = digest(Path(recomp_compression.__file__))
+        source_identity["generator_sha256"]["compression_runtime"] = digest(Path(recomp_compression.__file__).with_name(recomp_compression._LIB))
     import maintainer_tools
     source_identity['overlay_generator_sha256']=digest(maintainer_tools.ROOT/'gen_overlay_module.py')
     compiler_root=Path(os.environ.get('WIILLR_POWERPC_SOURCE_DIR',ROOT/'external/powerpc-recomp-core'))

@@ -21,6 +21,8 @@ class NoticeError(ValueError):
 
 
 LIBRARIES = {
+    'recomp_compression_core': 'provider-recomp-compression-core',
+    'librecomp_compression_core': 'provider-recomp-compression-core',
     'webgpu_dawn': 'Dawn', 'libwebgpu_dawn': 'Dawn',
     'dxcompiler': 'DirectXShaderCompiler', 'dxil': 'DirectXShaderCompiler-dxil',
     'libstdc++-6': 'gcc-runtime', 'libstdc++': 'gcc-runtime',

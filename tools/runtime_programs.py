@@ -6,12 +6,13 @@ from pathlib import Path
 from source_inputs import original_programs
 
 
-def write_program_table(product: dict, providers: dict, inputs: Path, output: Path) -> None:
+def write_program_table(product: dict, providers: dict, inputs: Path, output: Path) -> bool:
     manifest = json.loads((inputs / 'inputs.json').read_text())
     originals = {row['title_id']: row for row in manifest.get('recipe', {}).get('originals', [])}
     recorded = manifest.get('recipe', {}).get('input', {}).get('programs', [])
     catalog = json.loads((inputs / manifest['catalog']['path'] / 'prepared.json').read_text())
     rows = []
+    compressed = False
     for row in original_programs(product, output.parent, providers):
         program = row['program']
         if not program:
@@ -24,6 +25,7 @@ def write_program_table(product: dict, providers: dict, inputs: Path, output: Pa
         codec = program.get('compression')
         if type(index) is not int or not 0 <= index <= 0xffff or codec not in (None, 'lz11'):
             raise ValueError('Unsupported original program description')
+        compressed |= codec == 'lz11'
         expected = originals.get(row['title_id'], {}).get('boot_sha256')
         if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
             raise ValueError('Original program differs from its compiled catalog')
@@ -43,3 +45,4 @@ def write_program_table(product: dict, providers: dict, inputs: Path, output: Pa
             '\n'.join(rows) + '\n').encode()
     if not output.exists() or output.read_bytes() != data:
         output.write_bytes(data)
+    return compressed

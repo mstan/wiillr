@@ -38,6 +38,10 @@
       "path": "deps/recomp-presentation-core",
       "revision": "e9c85335718590903047776b510e4100fdbc140c"
     },
+    "recomp-compression-core": {
+      "path": "deps/recomp-compression-core",
+      "revision": "cad407b8cfbbc70ace5bd982e99d5a9b31441b69"
+    },
     "recomp-audio-core": {
       "path": "deps/recomp-audio-core",
       "revision": "3d8ede867da24be912cc88a94456a81127941993"

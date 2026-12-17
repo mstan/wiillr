@@ -16,6 +16,14 @@ is still required. Release packaging rejects development builds and
 listener-bearing executables. Review packaging rejects legacy TCP review
 binaries that were not compiled as development builds.
 
+Developers building titles with LZ11-compressed programs need stable Rust
+and Cargo. Initialize submodules recursively to get the pinned
+[compression core](https://github.com/RetroPortingToolKit/recomp-compression-core).
+The generator and native runtime use the same source revision. For MinGW
+builds install the Rust x86_64-pc-windows-gnu target. Universal macOS
+builds need both x86_64-apple-darwin and aarch64-apple-darwin targets.
+The compiled decoder ships with the game.
+
 Application identity, original-code bindings, game-specific presentation and
 release configuration belong to pinned consumers:
 

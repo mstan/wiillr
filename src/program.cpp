@@ -8,6 +8,9 @@
 #include <memory>
 #include <stdexcept>
 #include <vector>
+#ifdef WIILLR_LZ11
+#include <recomp_compression.h>
+#endif
 
 namespace {
 struct OriginalProgram {
@@ -26,31 +29,15 @@ bool matches(const uint8_t* data,size_t size,const char* expected) {
     return !std::strcmp(text,expected);
 }
 std::vector<uint8_t> decode_lz11(const uint8_t* data,size_t size) {
-    size_t at=0;
-    auto take=[&]() {if(at==size)throw std::runtime_error("Truncated original program");return uint32_t(data[at++]);};
-    if(take()!=0x11)throw std::runtime_error("Original program compression differs");
-    uint32_t length=take();length|=take()<<8;length|=take()<<16;
-    if(!length){length=take();length|=take()<<8;length|=take()<<16;length|=take()<<24;}
-    if(!length || length>64*1024*1024)throw std::runtime_error("Original program size exceeds Wii RAM");
-    std::vector<uint8_t> result;result.reserve(length);
-    while(result.size()<length) {
-        const auto flags=take();
-        for(int bit=7;bit>=0 && result.size()<length;--bit) {
-            if(!(flags&(1u<<bit))){result.push_back(uint8_t(take()));continue;}
-            const auto first=take(),second=take(),prefix=first>>4;
-            uint32_t count,distance;
-            if(prefix==0) {count=((first&15)<<4)+(second>>4)+0x11;distance=((second&15)<<8)|take();}
-            else if(prefix==1) {
-                const auto third=take(),fourth=take();
-                count=((first&15)<<12)+(second<<4)+(third>>4)+0x111;
-                distance=((third&15)<<8)|fourth;
-            } else {count=prefix+1;distance=((first&15)<<8)|second;}
-            ++distance;
-            if(distance>result.size() || count>length-result.size())throw std::runtime_error("Invalid original program back-reference");
-            while(count--)result.push_back(result[result.size()-distance]);
-        }
-    }
-    return result;
+#ifdef WIILLR_LZ11
+    rcc_buffer result{};
+    if (rcc_decode_v1(RCC_LZ11, data, size, 64u << 20, SIZE_MAX, 0, &result))
+        throw std::runtime_error("Invalid LZ11 program");
+    std::unique_ptr<rcc_buffer, decltype(&rcc_release_v1)> guard(&result, rcc_release_v1);
+    return {result.data, result.data + result.size};
+#else
+    throw std::runtime_error("No compressed original program declared for this build");
+#endif
 }
 }
 extern "C" bool wii_program_declared(void) {
