@@ -4,7 +4,7 @@
   "providers": {
     "gc-wii-core": {
       "path": "deps/gc-wii-core",
-      "revision": "645eb5bdced97c214274a391ad451131bbfbb5f9"
+      "revision": "4fc698b2e33aea2886984c94cf80e2582606c85d"
     },
     "gc-dsp-core": {
       "path": "deps/gc-wii-core/dsp_lle",
@@ -52,7 +52,7 @@
     },
     "recomp-image-core": {
       "path": "deps/recomp-image-core",
-      "revision": "d04f147f3fd8977da0a4dcae205a5760c4cab30b"
+      "revision": "4c8c6c2903815cfc3aefe5e7f4e84c857bce284e"
     },
     "recompcore": {
       "path": "deps/recompcore",

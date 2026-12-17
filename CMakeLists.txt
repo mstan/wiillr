@@ -186,9 +186,6 @@ if(NOT TARGET recomp-image-core::nintendo)
   set(BUILD_TESTING OFF)
   add_subdirectory("${WIILLR_IMAGE_SOURCE_DIR}" shared-image EXCLUDE_FROM_ALL)
   set(BUILD_TESTING "${_wiillr_testing}")
-  # The core is C++17 (its path code uses the C++17 u8string type); keep it
-  # there under this project's C++20 default.
-  set_target_properties(recomp_image_nintendo recomp_image_compressed PROPERTIES CXX_STANDARD 17)
 endif()
 add_library(wii_disc STATIC src/disc.cpp)
 target_include_directories(wii_disc PUBLIC include)

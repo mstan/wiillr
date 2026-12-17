@@ -27,8 +27,6 @@ void le32(std::vector<uint8_t>& d,size_t at,uint32_t v){for(unsigned i=0;i<4;++i
 void le64(std::vector<uint8_t>& d,size_t at,uint64_t v){for(unsigned i=0;i<8;++i)d[at+i]=uint8_t(v>>(8*i));}
 uint32_t adler32(const uint8_t* p,size_t n){uint32_t a=1,b=0;for(size_t i=0;i<n;++i){a=(a+p[i])%65521;b=(b+a)%65521;}return b<<16|a;}
 void write(const fs::path& path,const std::vector<uint8_t>& bytes){std::ofstream(path,std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()),std::streamsize(bytes.size()));}
-std::vector<uint8_t> load(const fs::path& path){std::ifstream in(path,std::ios::binary);return {std::istreambuf_iterator<char>(in),{}};}
-
 /* Same layout as the earlier pycryptodome fixture: one IOS35 game partition
  * at 0x50000, three clusters, an FST with game.dol, title key under a
  * synthetic common key. */
@@ -61,9 +59,17 @@ std::vector<uint8_t> image(const std::array<uint8_t,16>& common,const std::vecto
     word(d,tmd,0x10001);quad(d,tmd+0x184,0x100000023ull);std::memcpy(d.data()+tmd+0x18c,title,8);
     half(d,tmd+0x1dc,1);half(d,tmd+0x1de,1);
     const recomp_image::NintendoAes128 aes(title_key.data());
+    std::array<std::array<uint8_t,0x400>,3> tables{};
+    std::array<uint8_t,0xa0> h1{};
     for(unsigned c=0;c<3;++c) {
-        std::vector<uint8_t> hashes(0x400);
+        auto& hashes=tables[c];
         for(unsigned b=0;b<31;++b)recomp_image::nintendo_sha1(data.data()+c*kPayload+b*0x400,0x400,hashes.data()+b*20);
+        recomp_image::nintendo_sha1(hashes.data(),0x26c,h1.data()+20*c);
+    }
+    for(unsigned c=0;c<3;++c) {
+        auto& hashes=tables[c];
+        std::memcpy(hashes.data()+0x280,h1.data(),h1.size());
+        recomp_image::nintendo_sha1(h1.data(),h1.size(),hashes.data()+0x340);
         uint8_t* cluster=d.data()+kBase+c*0x8000;
         const std::array<uint8_t,16> zero{};
         aes.cbc_encrypt(zero.data(),hashes.data(),cluster,0x400);
@@ -142,24 +148,15 @@ int main(int argc,char** argv) {
     const fs::path cube=root/"cube.iso";write(cube,gc);
     CHECK(!wii_disc_open(cube.string().c_str(),key.string().c_str(),error,sizeof error));
 
-    /* The shared drive mounts a plain ISO in place and a GCZ once, expanded. */
-    WiiDisc* disc=wii_disc_open(iso.string().c_str(),key.string().c_str(),error,sizeof error);CHECK(disc);
-    char mount[4096];
-    CHECK(wii_disc_mount_image(disc,(root/"user").string().c_str(),mount,sizeof mount,error,sizeof error));
-    CHECK(mount==iso.string());
-    wii_disc_close(disc);
-    CHECK(!fs::exists(root/"user"/"disc-cache") || fs::is_empty(root/"user"/"disc-cache"));
-    disc=wii_disc_open(gcz_path.string().c_str(),key.string().c_str(),error,sizeof error);CHECK(disc);
-    CHECK(wii_disc_mount_image(disc,(root/"user").string().c_str(),mount,sizeof mount,error,sizeof error));
-    const fs::path cached=mount;
-    CHECK(cached.parent_path()==root/"user"/"disc-cache" && load(cached)==plain);
-    const auto stamp=fs::last_write_time(cached);
-    char again[4096];
-    CHECK(wii_disc_mount_image(disc,(root/"user").string().c_str(),again,sizeof again,error,sizeof error));
-    CHECK(!std::strcmp(mount,again) && fs::last_write_time(cached)==stamp);
-    wii_disc_close(disc);
-    std::size_t entries=0;for(const auto& e:fs::directory_iterator(root/"user"/"disc-cache")){(void)e;++entries;}
-    CHECK(entries==1);
+    /* Both raw drive views preserve encrypted bytes across cluster boundaries. */
+    for(const auto& path:{iso,gcz_path}) {
+        WiiDisc* disc=wii_disc_open(path.string().c_str(),key.string().c_str(),error,sizeof error);CHECK(disc);
+        std::vector<uint8_t> raw(plain.size());
+        CHECK(wii_disc_read_raw(disc,0,raw.data(),raw.size()) && raw==plain);
+        CHECK(!wii_disc_read_raw(disc,raw.size(),raw.data(),1));
+        wii_disc_close(disc);
+    }
+    CHECK(!fs::exists(root/"user"/"disc-cache"));
     fs::remove_all(root);
     return 0;
 }
