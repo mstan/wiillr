@@ -224,7 +224,7 @@ int inspect(const char* image,const char* key,const char* extract) {
             }
         }
     }
-    std::string summary=report+"\n  ],\n  \"integrity\": \"first-cluster H0 checked by recomp-image-core; signatures/H1-H3 not verified\"\n}\n";
+    std::string summary=report+"\n  ],\n  \"integrity\": \"container and partition checks by recomp-image-core; signatures not verified\"\n}\n";
     report+="\n  ],\n  \"files\": [";
     first=true;
     for(const auto& f:listing) {
@@ -232,7 +232,7 @@ int inspect(const char* image,const char* key,const char* extract) {
             ", \"size\": "+std::to_string(f.size)+"}";
         first=false;
     }
-    report+="\n  ],\n  \"integrity\": \"first-cluster H0 checked by recomp-image-core; signatures/H1-H3 not verified\"\n}\n";
+    report+="\n  ],\n  \"integrity\": \"container and partition checks by recomp-image-core; signatures not verified\"\n}\n";
     if(extract) {
         const fs::path destination=fs::path(extract)/"inspection.json";
         FILE* out=std::fopen(destination.string().c_str(),"wb");

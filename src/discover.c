@@ -548,7 +548,6 @@ static int run(int argc, char** argv) {
     if(direct_entry)wii_native_program_boot(&cpu);
     free(image);
     WiiDisc* disc=NULL;
-    char disc_mount[32768];
     if(disc_path) {
         char disc_error[512];
         disc=wii_disc_open(disc_path,disc_key,disc_error,sizeof disc_error);
@@ -557,9 +556,6 @@ static int run(int argc, char** argv) {
         }
         if(!wii_disc_boot_memory(&cpu,disc)) {
             fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
-        }
-        if(!wii_disc_mount_image(disc,NULL,disc_mount,sizeof disc_mount,disc_error,sizeof disc_error)) {
-            fprintf(stderr,"Wii disc: %s\n",disc_error);wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
         printf("{\"disc_development_boundary\":true,\"partition_authentication\":false,\"apploader_executed\":false,"
                "\"container\":\"%s\",\"absent_bytes\":%llu}\n",
@@ -578,7 +574,10 @@ static int run(int argc, char** argv) {
     machine.ios.fs=nand;
     if(nand){machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&machine;}
     machine.ios.disc=disc;
-    if(disc && !gcn_di_set_disc(&machine.di,disc_mount)) {
+    /* DI and IOS execute serially on the machine thread. DI borrows the
+     * logical disc until gcn_di_free, before wii_disc_close below. */
+    if(disc && !gcn_di_set_source(&machine.di,(GcnDiscSource){
+            disc,wii_disc_size(disc),wii_disc_read_raw,NULL})) {
         fprintf(stderr,"disc drive mount failed\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
     }
     if(disc) {

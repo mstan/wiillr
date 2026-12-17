@@ -2,22 +2,18 @@
 /* Wii disc images through the pinned recomp-image-core. Containers, partition
  * tables, ticket title keys, decryption and the wrong-key check all belong to
  * the core; this adapter selects the single game partition, reads its TMD for
- * the required IOS and gives the shared drive a plain logical image. */
+ * the required IOS and gives the shared drive the original logical bytes. */
 #include "wiillr/disc.h"
-#include "wiillr/sha1.hpp"
 #include <recomp_image/nintendo_disc.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <system_error>
-#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -45,24 +41,10 @@ void supply_common_key(NintendoDisc& disc,const char* path) {
     disc.supply_keys(keys);
 }
 
-fs::path default_cache_root() {
-    if(const char* user=std::getenv("WIILLR_USER_DIR"); user && *user)return fs::path(user);
-#ifdef _WIN32
-    if(const char* local=std::getenv("LOCALAPPDATA"); local && *local)
-        return fs::path(local)/"RetroPortingToolKit"/"wiillr";
-#else
-    if(const char* cache=std::getenv("XDG_CACHE_HOME"); cache && *cache)
-        return fs::path(cache)/"RetroPortingToolKit"/"wiillr";
-    if(const char* home=std::getenv("HOME"); home && *home)
-        return fs::path(home)/".cache"/"RetroPortingToolKit"/"wiillr";
-#endif
-    fail("No per-user folder is available for the disc cache; set WIILLR_USER_DIR");
-}
 }
 
 struct WiiDisc {
     std::unique_ptr<NintendoDisc> disc;
-    std::string image;
     size_t game=0;
     uint64_t partition=0,user_size=0;
     uint32_t ios=0;
@@ -73,7 +55,6 @@ extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char*
     if(!image || !*image){report(error,capacity,"No Wii disc image was given");return nullptr;}
     try {
         auto d=std::make_unique<WiiDisc>();
-        d->image=image;
         d->disc=std::make_unique<NintendoDisc>(fs::path(image));
         NintendoDisc& disc=*d->disc;
         if(disc.platform()!=NintendoDisc::Platform::Wii)fail("This is a GameCube disc image, not a Wii disc");
@@ -125,59 +106,14 @@ extern "C" bool wii_disc_boot_header(WiiDisc* d,void* output,size_t size){return
 extern "C" const char* wii_disc_container(const WiiDisc* d){return d?d->disc->container_name():"";}
 extern "C" uint64_t wii_disc_absent_bytes(const WiiDisc* d){return d?d->disc->absent_bytes():0;}
 
-extern "C" bool wii_disc_mount_image(WiiDisc* d,const char* cache_root,char* path,size_t path_capacity,
-                                     char* error,size_t error_capacity) {
-    report(error,error_capacity,"");
-    if(!d || !path || !path_capacity){report(error,error_capacity,"No Wii disc is open");return false;}
+extern "C" bool wii_disc_read_raw(void* context,uint64_t offset,void* output,size_t size) {
+    auto* d=static_cast<WiiDisc*>(context);
+    if(!d || (!output && size))return false;
     try {
-        NintendoDisc& disc=*d->disc;
-        std::string selected;
-        if(disc.container()==NintendoDisc::Container::Plain) {
-            selected=d->image;
-        } else {
-            const fs::path source=fs::absolute(fs::path(d->image));
-            const auto modified=fs::last_write_time(source).time_since_epoch().count();
-            const std::string identity=source.generic_string()+"\n"+std::to_string(fs::file_size(source))+"\n"+
-                std::to_string(modified)+"\n"+std::to_string(disc.size());
-            const auto digest=wiillr::sha1(reinterpret_cast<const uint8_t*>(identity.data()),identity.size());
-            char name[48];
-            for(unsigned i=0;i<20;++i)std::snprintf(name+2*i,3,"%02x",digest[i]);
-            const fs::path folder=(cache_root && *cache_root?fs::path(cache_root):default_cache_root())/"disc-cache";
-            fs::create_directories(folder);
-            const fs::path cached=folder/(std::string(name)+".iso");
-            std::error_code ignored;
-            if(!(fs::is_regular_file(cached,ignored) && fs::file_size(cached,ignored)==disc.size())) {
-                if(disc.absent_bytes())
-                    std::fprintf(stderr,"Wii disc: this %s omits %llu bytes of the original disc; they read as zero\n",
-                                 disc.container_name(),(unsigned long long)disc.absent_bytes());
-                const fs::path pending=folder/(std::string(name)+".partial");
-                {
-                    FILE* out=std::fopen(pending.string().c_str(),"wb");
-                    if(!out)fail("Cannot create the disc cache file in "+folder.string());
-                    std::vector<unsigned char> buffer(4u<<20);
-                    bool ok=true;
-                    try {
-                        for(uint64_t at=0;ok && at<disc.size();) {
-                            const size_t take=size_t(std::min<uint64_t>(buffer.size(),disc.size()-at));
-                            disc.read_into(at,buffer.data(),take);
-                            ok=std::fwrite(buffer.data(),1,take,out)==take;
-                            at+=take;
-                        }
-                    } catch(...) {
-                        std::fclose(out);fs::remove(pending,ignored);throw;
-                    }
-                    if(std::fclose(out) || !ok){fs::remove(pending,ignored);fail("Cannot write the disc cache file");}
-                }
-                fs::remove(cached,ignored);
-                fs::rename(pending,cached);
-            }
-            selected=cached.string();
-        }
-        if(selected.size()+1>path_capacity)fail("The disc image path is too long");
-        std::memcpy(path,selected.c_str(),selected.size()+1);
+        d->disc->read_into(offset,output,size);
         return true;
     } catch(const std::exception& failure) {
-        report(error,error_capacity,failure.what());
+        std::fprintf(stderr,"Wii drive read failed: %s\n",failure.what());
         return false;
     }
 }

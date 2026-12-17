@@ -70,8 +70,8 @@ chosen by content. Original images stay read-only. WIA and RVZ carry their
 partitions' title keys and need no console key. The other containers need the
 player's own 16-byte Wii common-key file to decrypt the game partition; without
 it the tools report that keys are required. Keys are passed at run time only and
-are never printed, logged or written. The core checks the first cluster's H0
-hashes to reject a wrong key; ticket signatures and H1-H3 are not authenticated.
+are never printed, logged or written. The image core checks encrypted reads and rejects a
+wrong key. The drive does not authenticate ticket or TMD signatures.
 A scrubbed WBFS or CISO omits unused blocks, which read as zero.
 
 `wiillr-disc-image describe IMAGE` reports the container and partition table
@@ -82,9 +82,9 @@ SHA-1 of the decrypted game partition, which matches across containers of one
 disc.
 
 The direct discovery executable accepts `--disc IMAGE [COMMON-KEY]` after
-its other options. A plain ISO is mounted in place; any other container is
-expanded once into `disc-cache` under `WIILLR_USER_DIR` (else the per-user
-local data folder) and reused while the source file is unchanged. `--ios-profile 35` selects the native IOS35 v3608 development
+its other options. The drive streams logical disc bytes directly from the
+selected image. IOS reads the decrypted game partition through the same open
+reader. No full-size ISO is written. `--ios-profile 35` selects the native IOS35 v3608 development
 memory contract. This DOL-entry route reserves the original FST from MEM1 arena
 allocation, exposes the disc capacity/partition metadata and mounts the real
 image. Original apploader execution and authenticated partition changes are
