@@ -270,9 +270,12 @@ bool wii_launcher_window(WiiGx* gx) {
             if(view>=0)settings.aspect_index=view;
         }
     }
-    if(gx->machine && gx->machine->ios.fs && wii_mod_catalog_console_widescreen(&widescreen) &&
-       !wii_fs_set_console_widescreen(gx->machine->ios.fs,widescreen))
-        fprintf(stderr,"launcher: could not apply the console widescreen setting; the title keeps its saved aspect\n");
+    if(gx->machine && gx->machine->ios.fs && wii_mod_catalog_console_widescreen(&widescreen)) {
+        if(wii_fs_set_console_widescreen(gx->machine->ios.fs,widescreen))
+            fprintf(stderr,"launcher: console display set to %s (Mods > Widescreen)\n",widescreen?"16:9":"4:3");
+        else
+            fprintf(stderr,"launcher: could not apply the console widescreen setting; the title keeps its saved aspect\n");
+    }
     return launcher_window(gx);
 }
 static bool launcher_window(WiiGx* gx) {
