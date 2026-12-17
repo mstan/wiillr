@@ -417,6 +417,14 @@ def dependency_sources(products: dict, compiled_engine: Path, ui: Path) -> dict[
         files = [root / p for p in ('LICENSE', 'LICENSE.txt', 'LICENSE.md', 'COPYING', 'LICENSING.md') if (root / p).is_file()]
         if not files:
             raise NoticeError('Required source notice is missing: ' + name)
+        # Shared cores keep donor notices and grants for extracted code beside
+        # their own license (for example presentation pacing, audio bridge).
+        if name.startswith('recomp-') and name.endswith('-core'):
+            for folder in ('LICENSES', 'licenses'):
+                if (root / folder).is_dir():
+                    files += sorted(p for p in (root / folder).iterdir() if p.is_file())
+            if (root / 'LICENSE-SCOPE.md').is_file():
+                files.append(root / 'LICENSE-SCOPE.md')
         sources['provider-' + name.replace(':', '-')] = files
     donor = products.get('providers', {}).get('recompcore', {}).get('path')
     if donor:

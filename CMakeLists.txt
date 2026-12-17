@@ -51,6 +51,22 @@ set(WIILLR_DIAGNOSTICS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-d
 set(WIILLR_PERSISTENCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-persistence-core" CACHE PATH "Shared persistence provider")
 add_subdirectory("${WIILLR_DIAGNOSTICS_SOURCE_DIR}" shared-diagnostics)
 add_subdirectory("${WIILLR_PERSISTENCE_SOURCE_DIR}" shared-persistence)
+# Shared host presentation (frame pacing, PNG capture) and audio delivery.
+set(WIILLR_PRESENTATION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-presentation-core" CACHE PATH "Shared presentation provider")
+set(WIILLR_AUDIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-audio-core" CACHE PATH "Shared audio provider")
+set(WIILLR_MOD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-mod-core" CACHE PATH "Shared mod provider")
+# Only the core's header-only pacing and PNG interfaces are used here.
+add_library(wii_presentation INTERFACE)
+target_include_directories(wii_presentation INTERFACE "${WIILLR_PRESENTATION_SOURCE_DIR}/include")
+set(RECOMP_AUDIO_BUILD_TESTS OFF CACHE BOOL "Shared audio component fixtures")
+add_subdirectory("${WIILLR_AUDIO_SOURCE_DIR}" shared-audio)
+# Host audio output needs SDL3. Products with the launcher always have it;
+# developer tool builds without SDL3 still count and capture guest PCM.
+if(WIILLR_LAUNCHER)
+  find_package(SDL3 CONFIG REQUIRED)
+else()
+  find_package(SDL3 CONFIG QUIET)
+endif()
 set(WIILLR_PRODUCT_CMAKE "" CACHE FILEPATH "Consumer-owned Wii product module")
 option(WIILLR_DEVELOPMENT "Build development listeners and coverage QA products" OFF)
 if(WIILLR_PRODUCT_CMAKE)
@@ -161,7 +177,7 @@ target_link_libraries(wii_peripherals PUBLIC gcn_runtime_core)
 add_library(wii_boot STATIC src/boot.c src/dol.c src/disc.cpp src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
   ${_wiillr_control_source} src/pacing.cpp src/review_hook.cpp
-  ${WIILLR_CORE_SOURCE_DIR}/src/host_audio.c
+  src/audio_host.cpp
   ${WIILLR_CORE_SOURCE_DIR}/src/pi.c ${WIILLR_CORE_SOURCE_DIR}/src/mi.c ${WIILLR_CORE_SOURCE_DIR}/src/vi.c
   ${WIILLR_CORE_SOURCE_DIR}/src/ai.c ${WIILLR_CORE_SOURCE_DIR}/src/exi.c
   ${WIILLR_CORE_SOURCE_DIR}/src/cp.c ${WIILLR_CORE_SOURCE_DIR}/src/pe.c ${WIILLR_CORE_SOURCE_DIR}/src/gp.c
@@ -176,6 +192,13 @@ set_property(SOURCE src/pacing.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WIILLR_PACING_FIELD=$<STREQUAL:${WIILLR_PACING},field>)
 find_package(Threads REQUIRED)
 target_link_libraries(wii_boot PRIVATE Threads::Threads wii_peripherals wii_aes128)
+target_link_libraries(wii_boot PUBLIC wii_presentation PRIVATE recomp-audio::core)
+if(TARGET SDL3::SDL3)
+  set_property(SOURCE src/audio_host.cpp APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_HOST_AUDIO_SDL3=1)
+  target_link_libraries(wii_boot PRIVATE SDL3::SDL3)
+else()
+  message(STATUS "SDL3 not found: this build counts and captures guest PCM without host audio output")
+endif()
 add_library(wii_network STATIC src/network.cpp)
 target_include_directories(wii_network PUBLIC include ${WIILLR_CORE_SOURCE_DIR}/include)
 target_link_libraries(wii_network PRIVATE Threads::Threads)
@@ -244,6 +267,9 @@ target_include_directories(test_wii_gx_session PRIVATE include ${WIILLR_CORE_SOU
 target_link_libraries(test_wii_gx_session PRIVATE ${CMAKE_DL_LIBS})
 add_dependencies(test_wii_gx_session wii_gx_session_fixture)
 add_test(NAME wii_gx_session_handoff COMMAND test_wii_gx_session "$<TARGET_FILE:wii_gx_session_fixture>")
+foreach(_wii_presentation_user test_wii_gx_output test_wii_gx_completion_floor test_wii_gx_session)
+  target_link_libraries(${_wii_presentation_user} PRIVATE wii_presentation)
+endforeach()
 add_executable(test_wii_bluetooth_pairing tests/test_bluetooth_pairing.cpp)
 target_include_directories(test_wii_bluetooth_pairing PRIVATE third_party/dolphin-bluetooth)
 target_link_libraries(test_wii_bluetooth_pairing PRIVATE wii_bluetooth)
@@ -387,7 +413,7 @@ if(WIILLR_DEVELOPMENT AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC
   if(WIN32)
     target_link_libraries(test_wii_control_host PRIVATE ws2_32)
   endif()
-  target_link_libraries(test_wii_control_host PRIVATE Threads::Threads recomp-diagnostics-core::core)
+  target_link_libraries(test_wii_control_host PRIVATE Threads::Threads recomp-diagnostics-core::core wii_presentation)
   add_test(NAME wii_paused_host_events COMMAND test_wii_control_host)
 endif()
 set(WIILLR_PPC_GENERATED_DIR "" CACHE PATH "Private verified static PPC catalog")
@@ -519,7 +545,6 @@ if(WIILLR_PPC_GENERATED_DIR)
     if(NOT WIILLR_IOS STREQUAL "native-development" OR NOT WIILLR_GX STREQUAL "native-development")
       message(FATAL_ERROR "The launcher currently requires native IOS and native graphics")
     endif()
-    find_package(SDL3 CONFIG REQUIRED)
     include(native/wad.cmake)
     wiillr_add_wad_importer("${WIILLR_DSP_DONOR_SOURCE}")
     set(RECOMP_UI_SDL3 ON)
@@ -530,8 +555,10 @@ if(WIILLR_PPC_GENERATED_DIR)
     include(${WIILLR_UI_SOURCE_DIR}/recomp_ui.cmake)
     set_property(SOURCE src/launcher.c APPEND PROPERTY COMPILE_DEFINITIONS "WIILLR_LAUNCHER_POLICY=\"${WIILLR_LAUNCHER_POLICY}\"")
     target_sources(wiillr-native PRIVATE src/launcher.c src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})
-    target_sources(wiillr-native PRIVATE native/package.cpp)
-    target_link_libraries(wiillr-native PRIVATE SDL3::SDL3 wii_wad wii_nand_setup recomp-persistence-core::core recomp-input::core)
+    target_sources(wiillr-native PRIVATE native/package.cpp native/mod_catalog.cpp)
+    add_subdirectory("${WIILLR_MOD_SOURCE_DIR}" shared-mods)
+    target_link_libraries(wiillr-native PRIVATE SDL3::SDL3 wii_wad wii_nand_setup recomp-persistence-core::core recomp-input::core
+      recomp-mod-core::core)
     if(WIILLR_COVER_ART)
       recomp_target_launcher_ui(wiillr-native CONSOLE wii BOXART "${WIILLR_COVER_ART}")
     else()

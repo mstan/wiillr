@@ -33,6 +33,11 @@ bool wii_fs_boot_title(WiiFs*,uint64_t* title);
 bool wii_fs_menu_welcome_enabled(WiiFs*,bool* enabled);
 bool wii_fs_menu_welcome_set_enabled(WiiFs*,bool enabled);
 WiiMenuWelcomeResult wii_fs_menu_welcome(WiiFs*,uint32_t rtc_seconds);
+/* The console's own display aspect (SYSCONF IPL.AR: 0 = 4:3, 1 = 16:9),
+ * read by titles when they start. Only that byte changes, after the complete
+ * settings container parses; the file is replaced atomically. False leaves
+ * the profile unchanged. */
+bool wii_fs_set_console_widescreen(WiiFs*,bool widescreen);
 uint32_t wii_fs_uid(WiiFs*);
 #define WIILLR_MENU_LIBRARY_LIMIT 6144u
 #define WIILLR_MENU_LIBRARY_CONFIG_LIMIT (WIILLR_MENU_LIBRARY_LIMIT*160u)

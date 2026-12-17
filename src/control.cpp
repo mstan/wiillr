@@ -9,7 +9,7 @@ extern "C" {
 #include "memory/memory.h"
 #include "cpu/interpreter.h"
 #include "cpu/aot_module.h"
-#include "host/host_audio.h"
+#include "wiillr/audio_host.h"
 #include "debug/cost_ring.h"
 }
 #include <bit>
@@ -101,8 +101,8 @@ struct WiiControl {
   std::string fingerprint() {
     if(!paused)throw std::runtime_error("pause before fingerprinting");
     if(gx->api && !gx->api->drain())throw std::runtime_error("GX drain failed");
-    GcnHostAudioStats audio{};
-    gcn_host_audio_get_stats(&audio);
+    WiiAudioStats audio{};
+    wii_audio_get_stats(&audio);
     const auto dsp=machine->dsp.engine?gcn_dsp_engine_stats(machine->dsp.engine):GcnDspEngineStats{};
     GcnllrNativeGxStatus graphics{};
     if(gx->api)gx->api->status(&graphics);

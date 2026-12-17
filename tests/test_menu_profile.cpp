@@ -67,6 +67,18 @@ int main(int argc,char** argv){
         fs::file_size(root/".wiillr-menu-mods")==0 && read(cdb)==delivered);
     CHECK(fs::remove(root/".wiillr-menu-mods"));CHECK(fs::remove(cdb));
     CHECK(wii_fs_menu_welcome(nand,2)==WII_MENU_WELCOME_NOT_READY && !fs::exists(cdb));
+    /* Mods > Widescreen sets the console's own IPL.AR byte and nothing else. */
+    const auto settings=root/"shared2/sys/SYSCONF";const auto before=read(settings);size_t aspect=0,bias=0;
+    CHECK(wii_menu_profile_fields(before.data(),before.size(),&aspect,&bias) && before[aspect]<=1);
+    for(const bool wide:{before[aspect]==0,before[aspect]!=0}) {
+        CHECK(wii_fs_set_console_widescreen(nand,wide));
+        auto after=read(settings);CHECK(after[aspect]==(wide?1:0));
+        after[aspect]=before[aspect];CHECK(after==before && !fs::exists(root/"shared2/sys/SYSCONF.tmp"));
+    }
+    CHECK(read(settings)==before);
+    auto unknown_aspect=before;unknown_aspect[aspect]=7;write(settings,unknown_aspect.data(),unknown_aspect.size());
+    CHECK(!wii_fs_set_console_widescreen(nand,true) && read(settings)==unknown_aspect);
+    write(settings,before.data(),before.size());
     wii_fs_unmount(nand);
     /* Audited cleanup of this unique synthetic tree, no links or repositories. */
     CHECK(fs::canonical(root).parent_path()==parent);

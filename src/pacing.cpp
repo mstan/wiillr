@@ -38,21 +38,31 @@ void wii_pacing_on_field(WiiPacing* pacing,double period_seconds) {
     static const bool unpaced=[](){const char* value=std::getenv("WIILLR_UNPACED");
         return value && value[0]=='1' && !value[1];}();
     if(unpaced)return;
-    if(!std::isfinite(period_seconds) || period_seconds<=0) {
+    if(!std::isfinite(period_seconds) || period_seconds<=0 || period_seconds>1) {
         wii_pacing_reset(pacing);
         return;
     }
-    if(!pacing->armed) {
-        pacing->origin_ns=duration_cast<nanoseconds>(Clock::now().time_since_epoch()).count();
-        pacing->elapsed_seconds=0;
-        pacing->armed=1;
-        return;
+    constexpr uint64_t nanoseconds_per_second=1000000000ull;
+    if(period_seconds!=pacing->period_seconds) {
+        // VI may change the field period (mode or interlace changes). Keep the
+        // running cadence; only the per-field interval changes.
+        const RetroFramePacer running=pacing->pacer;
+        retro_frame_pacer_init(&pacing->pacer,nanoseconds_per_second,1.0/period_seconds);
+        if(!pacing->pacer.period) {
+            wii_pacing_reset(pacing);
+            return;
+        }
+        pacing->pacer.next=running.next;
+        pacing->pacer.active=running.active;
+        pacing->period_seconds=period_seconds;
     }
-    /* Accumulate from one origin so an oversleep does not add long-term drift.
-     * A slow emulation simply runs late; no guest time or frames are skipped. */
-    pacing->elapsed_seconds+=period_seconds;
-    const Clock::time_point origin{duration_cast<Clock::duration>(nanoseconds(pacing->origin_ns))};
-    const auto target=origin+duration_cast<Clock::duration>(duration<double>(pacing->elapsed_seconds));
+    const uint64_t now=uint64_t(duration_cast<nanoseconds>(Clock::now().time_since_epoch()).count());
+    /* A late field keeps the cadence; an overrun longer than one field (a
+     * pause, suspend or slow section) starts a fresh cadence instead of a
+     * burst of catch-up fields. No guest time or fields are skipped. */
+    const uint64_t deadline=retro_frame_pacer_deadline(&pacing->pacer,now);
+    if(deadline<=now)return;
+    const Clock::time_point target{duration_cast<Clock::duration>(nanoseconds(deadline))};
 #ifdef _WIN32
     static thread_local FieldTimer timer;
     const auto remaining=target-Clock::now();

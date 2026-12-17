@@ -28,7 +28,9 @@ static WiiPackage* package;
 #endif
 #endif
 #include "debug/cost_ring.h"
-#include "host/host_audio.h"
+#include "wiillr/audio_host.h"
+#include "vi/yuy2.h"
+#include <retro_presentation/png.h>
 #include "memory/memory.h"
 #include "cpu/interpreter.h"
 #if WIILLR_PPC_STATIC
@@ -72,6 +74,37 @@ static int dump(const char* path, const void* bytes, size_t size) {
     if (!stream) return 0;
     int ok = fwrite(bytes, 1, size, stream) == size;
     if (fclose(stream)) ok = 0;
+    return ok;
+}
+
+/* Decode the VI scanout (XFB YUY2) and encode it with the shared
+ * recomp-presentation-core PNG writer. Like dump(), never replace a file. */
+static int capture_scanout_png(const char* path, const u8* yuy2, u32 width, u32 height, u32 stride) {
+    if (!width || !height || (width & 1u)) return 0;
+    uint32_t* argb = malloc((size_t)width * height * sizeof *argb);
+    if (!argb) return 0;
+    for (u32 y = 0; y < height; ++y) {
+        const u8* row = yuy2 + (size_t)y * stride;
+        uint32_t* out = argb + (size_t)y * width;
+        for (u32 x = 0; x < width; x += 2) {
+            u8 left[3], right[3];
+            gcn_yuy2_pair_to_rgb(row + x * 2u, left, right);
+            out[x] = 0xff000000u | (uint32_t)left[0] << 16 | (uint32_t)left[1] << 8 | left[2];
+            out[x + 1] = 0xff000000u | (uint32_t)right[0] << 16 | (uint32_t)right[1] << 8 | right[2];
+        }
+    }
+#ifdef _WIN32
+    int fd = _open(path, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    FILE* stream = fd < 0 ? NULL : _fdopen(fd, "wb");
+    if (fd >= 0 && !stream) _close(fd);
+#else
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0666);
+    FILE* stream = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (fd >= 0 && !stream) close(fd);
+#endif
+    int ok = stream && rp_png_write_argb_sink(rp_png_file_sink, stream, argb, (int)width, (int)height, (int)width) == 0;
+    if (stream && fclose(stream)) ok = 0;
+    free(argb);
     return ok;
 }
 
@@ -593,8 +626,8 @@ static int run(int argc, char** argv) {
         }
     }
     gcn_interpreter_set_cache_loop_batch_enabled(false);
-    if(machine.dsp.engine && gcn_host_audio_start(32000u)) {
-        machine.dsp.output_sink=gcn_host_audio_submit_be_s16;machine.dsp.output_rate=32000u;
+    if(machine.dsp.engine && wii_audio_start(32000u)) {
+        machine.dsp.output_sink=wii_audio_submit_be_s16;machine.dsp.output_rate=32000u;
     }
 #if WIILLR_PPC_STATIC
     wii_native_set_stop_pc((u32)stop);
@@ -780,13 +813,18 @@ static int run(int argc, char** argv) {
            machine.vi.reg[GCN_VI_DCR>>1],machine.vi.irq_level,machine.vi.half_line_count,
            (u32)machine.vi.reg[0x18]<<16|machine.vi.reg[0x19],(u32)machine.vi.reg[0x1a]<<16|machine.vi.reg[0x1b],
            (u32)machine.vi.reg[0x1c]<<16|machine.vi.reg[0x1d],(u32)machine.vi.reg[0x1e]<<16|machine.vi.reg[0x1f]);
-    GcnHostAudioStats audio_stats;gcn_host_audio_get_stats(&audio_stats);
-    printf("{\"audio_dma_frames\":%llu,\"audio_dma_nonzero_bytes\":%llu,\"audio_output_open\":%s,\"audio_muted\":%s,\"audio_rate\":%u,\"audio_capture_frames\":%llu,\"audio_capture_signal_frames\":%llu,\"audio_capture_peak\":%u,\"audio_capture_failed\":%s}\n",
+    WiiAudioStats audio_stats;wii_audio_get_stats(&audio_stats);
+    printf("{\"audio_dma_frames\":%llu,\"audio_dma_nonzero_bytes\":%llu,\"audio_output_open\":%s,\"audio_muted\":%s,\"audio_rate\":%u,\"audio_capture_frames\":%llu,\"audio_capture_signal_frames\":%llu,\"audio_capture_peak\":%u,\"audio_capture_failed\":%s,"
+           "\"audio_device_rate\":%u,\"audio_pushed_frames\":%llu,\"audio_pulled_frames\":%llu,\"audio_underruns\":%llu,"
+           "\"audio_overflow_drops\":%llu,\"audio_recoveries\":%llu,\"audio_skipped_frames\":%llu}\n",
            (unsigned long long)machine.dsp.audio_frames,(unsigned long long)machine.dsp.audio_nonzero_bytes,
            audio_stats.device_open?"true":"false",audio_stats.output_muted?"true":"false",audio_stats.sample_rate,
            (unsigned long long)audio_stats.capture_frames,(unsigned long long)audio_stats.capture_signal_frames,
-           audio_stats.capture_peak,audio_stats.capture_failed?"true":"false");
-    gcn_host_audio_stop();
+           audio_stats.capture_peak,audio_stats.capture_failed?"true":"false",audio_stats.device_rate,
+           (unsigned long long)audio_stats.pushed_frames,(unsigned long long)audio_stats.pulled_frames,
+           (unsigned long long)audio_stats.underrun_events,(unsigned long long)audio_stats.overflow_drops,
+           (unsigned long long)audio_stats.recoveries,(unsigned long long)audio_stats.skipped_frames);
+    wii_audio_stop();
     if (machine.dsp.engine) {
         GcnDspEngineStats stats=gcn_dsp_engine_stats(machine.dsp.engine);
         printf("{\"dsp_provider\":%u,\"native\":%llu,\"interpreter\":%llu,\"misses\":%llu,\"failed\":%u}\n",
@@ -806,8 +844,9 @@ static int run(int argc, char** argv) {
         if(dump_requested && gx.scanout_width && gx.scanout_height) {
             const u32 size=gx.scanout_stride*(gx.scanout_height-1)+gx.scanout_width*2;
             u32 available;const u8* pixels=gcn_mem_resolve(&cpu,gx.scanout_address,&available);
-            char capture[4096];const int n=snprintf(capture,sizeof capture,"%s/scanout.yuy2",gx_data);
-            const int captured=pixels && available>=size && n>0 && n<(int)sizeof capture && dump(capture,pixels,size);
+            char capture[4096];const int n=snprintf(capture,sizeof capture,"%s/scanout.png",gx_data);
+            const int captured=pixels && available>=size && n>0 && n<(int)sizeof capture &&
+                capture_scanout_png(capture,pixels,gx.scanout_width,gx.scanout_height,gx.scanout_stride);
             printf("{\"scanout_address\":%u,\"width\":%u,\"height\":%u,\"stride\":%u,\"scanout_saved\":%s}\n",
                 gx.scanout_address,gx.scanout_width,gx.scanout_height,gx.scanout_stride,captured?"true":"false");
         }
