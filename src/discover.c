@@ -432,9 +432,14 @@ static int run(int argc, char** argv) {
         if(errno || !*sync_text || *tail){fprintf(stderr,"invalid Sync-button cycle\n");return 2;}
         sync_pending=true;
     }
+    /* --disc IMAGE [COMMON-KEY]: any container recomp-image-core reads. WIA
+     * and RVZ carry their title keys; other containers need the player's own
+     * common-key file to decrypt the game partition. */
     const char *disc_path=NULL,*disc_key=NULL;
     if(argc>=4 && !strcmp(argv[argc-3],"--disc")) {
         disc_path=argv[argc-2];disc_key=argv[argc-1];argc-=3;
+    } else if(argc>=3 && !strcmp(argv[argc-2],"--disc")) {
+        disc_path=argv[argc-1];argc-=2;
     }
     u32 ios_profile=4;
     if(argc>=3 && !strcmp(argv[argc-2],"--ios-profile")) {
@@ -451,10 +456,10 @@ static int run(int argc, char** argv) {
     }
     if (argc != 5 && argc != 7 && argc != 8 && argc != 10) {
 #if WIILLR_PPC_STATIC
-        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc ISO COMMON-KEY]\n");
+        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
 #else
         fprintf(stderr, "usage: wiillr-discover ORIGINAL-DOL MAX-STEPS MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID]\n"
-                        "[--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc ISO COMMON-KEY]\n"
+                        "[--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
                         "Discovery only; all guest instructions are interpreted. STOP-PC=0 disables.\n");
 #endif
         return 2;
@@ -543,12 +548,22 @@ static int run(int argc, char** argv) {
     if(direct_entry)wii_native_program_boot(&cpu);
     free(image);
     WiiDisc* disc=NULL;
+    char disc_mount[32768];
     if(disc_path) {
-        disc=wii_disc_open(disc_path,disc_key);
+        char disc_error[512];
+        disc=wii_disc_open(disc_path,disc_key,disc_error,sizeof disc_error);
+        if(!disc) {
+            fprintf(stderr,"Wii disc: %s\n",disc_error);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
+        }
         if(!wii_disc_boot_memory(&cpu,disc)) {
             fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
-        printf("{\"disc_development_boundary\":true,\"partition_authentication\":false,\"apploader_executed\":false}\n");
+        if(!wii_disc_mount_image(disc,NULL,disc_mount,sizeof disc_mount,disc_error,sizeof disc_error)) {
+            fprintf(stderr,"Wii disc: %s\n",disc_error);wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
+        }
+        printf("{\"disc_development_boundary\":true,\"partition_authentication\":false,\"apploader_executed\":false,"
+               "\"container\":\"%s\",\"absent_bytes\":%llu}\n",
+               wii_disc_container(disc),(unsigned long long)wii_disc_absent_bytes(disc));
     }
     printf("{\"boot_ios_profile\":%u,\"original_ARM_boot\":false}\n",ios_profile);
     gcn_rings_init();
@@ -563,7 +578,7 @@ static int run(int argc, char** argv) {
     machine.ios.fs=nand;
     if(nand){machine.ios.validate_launch=validate_launch;machine.ios.launch_user=&machine;}
     machine.ios.disc=disc;
-    if(disc && !gcn_di_set_disc(&machine.di,disc_path)) {
+    if(disc && !gcn_di_set_disc(&machine.di,disc_mount)) {
         fprintf(stderr,"disc drive mount failed\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
     }
     if(disc) {

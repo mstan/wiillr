@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from product import load as load_product
 from provider_provenance import resolve as resolve_providers, resolve_consumer, cmake_definitions, verify_cache
-TOOLS = ("wiillr-discover", "wiillr-starlet-discover", "wiillr-nand-setup", "dolrecomp")
+TOOLS = ("wiillr-discover", "wiillr-starlet-discover", "wiillr-nand-setup", "dolrecomp", "wiillr-disc-image")
 
 
 def digest(path: Path) -> str:

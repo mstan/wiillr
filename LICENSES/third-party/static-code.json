@@ -166,6 +166,33 @@
       "notices": ["tiny-aes-c"],
       "text_lf_sha256": {"tiny-aes-c": ["7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"]}
     },
+    "recomp-image-core-zstd-1.5.7": {
+      "families": ["zstd", "xxhash"],
+      "roles": ["native"],
+      "evidence": [{"symbol": "^ZSTD_decompress"}],
+      "source": [{"path": "provider:recomp-image-core:CMakeLists.txt", "contains": "a222b1f1c842f988c2aad51e5f56ba94a423ed87ccab71f1abdb757caa7444f5"}],
+      "notices": ["provider-recomp-image-core"],
+      "text_lf_sha256": {"provider-recomp-image-core": ["056f95d48f9705f4a9d7a25cbc9c598fe8f80fd8123dfa90e0c54e0062dcd6af"]},
+      "note": "Zstandard 1.5.7 decoder (zstddeclib.c, with its internal XXH64) from the libchdr archive pinned in recomp-image-core, used by the Wii WIA/RVZ reader. Its BSD notice is that core's LICENSES/libchdr-NOTICES.txt."
+    },
+    "recomp-image-core-miniz-3.1.1": {
+      "families": ["miniz"],
+      "roles": ["native"],
+      "evidence": [{"symbol": "^mz_inflate"}],
+      "source": [{"path": "provider:recomp-image-core:CMakeLists.txt", "contains": "a222b1f1c842f988c2aad51e5f56ba94a423ed87ccab71f1abdb757caa7444f5"}],
+      "notices": ["provider-recomp-image-core"],
+      "text_lf_sha256": {"provider-recomp-image-core": ["056f95d48f9705f4a9d7a25cbc9c598fe8f80fd8123dfa90e0c54e0062dcd6af"]},
+      "note": "miniz 3.1.1 from the libchdr archive pinned in recomp-image-core, used by the GCZ and RVZ readers. Its MIT notice is that core's LICENSES/libchdr-NOTICES.txt."
+    },
+    "recomp-image-core-bzip2-1.0.8": {
+      "families": ["bzip2"],
+      "roles": ["native"],
+      "evidence": [{"symbol": "^BZ2_bzDecompress"}],
+      "source": [{"path": "provider:recomp-image-core:CMakeLists.txt", "contains": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"}],
+      "notices": ["provider-recomp-image-core"],
+      "text_lf_sha256": {"provider-recomp-image-core": ["c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3"]},
+      "note": "libbzip2 1.0.8 from the source archive in recomp-image-core, used for WIA/RVZ bzip2 groups. Its notice is that core's LICENSES/bzip2-1.0.8-LICENSE.txt."
+    },
     "freetype-2.14.3": {
       "families": ["freetype"],
       "roles": ["gx"],

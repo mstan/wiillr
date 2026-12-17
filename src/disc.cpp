@@ -1,118 +1,183 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Wii disc images through the pinned recomp-image-core. Containers, partition
+ * tables, ticket title keys, decryption and the wrong-key check all belong to
+ * the core; this adapter selects the single game partition, reads its TMD for
+ * the required IOS and gives the shared drive a plain logical image. */
 #include "wiillr/disc.h"
-#include "wiillr/aes128.hpp"
 #include "wiillr/sha1.hpp"
+#include <recomp_image/nintendo_disc.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <filesystem>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <vector>
 
 namespace {
+namespace fs = std::filesystem;
+using recomp_image::NintendoDisc;
+
 uint32_t be32(const uint8_t* p){return uint32_t(p[0])<<24|uint32_t(p[1])<<16|uint32_t(p[2])<<8|p[3];}
-bool seek(FILE* file,uint64_t offset){
+void report(char* error,size_t capacity,const std::string& text) {
+    if(!error || !capacity)return;
+    const size_t n=std::min(capacity-1,text.size());
+    std::memcpy(error,text.data(),n);error[n]=0;
+}
+[[noreturn]] void fail(const std::string& text){throw std::runtime_error(text);}
+
+/* The player's own common-key file: exactly 16 raw bytes. Never echoed. */
+void supply_common_key(NintendoDisc& disc,const char* path) {
+    std::array<unsigned char,16> key{};
+    FILE* file=std::fopen(path,"rb");
+    if(!file)fail("Cannot open the Wii common-key file");
+    const bool ok=std::fread(key.data(),1,key.size(),file)==key.size() && std::fgetc(file)==EOF;
+    std::fclose(file);
+    if(!ok){std::fill(key.begin(),key.end(),0);fail("The Wii common-key file must hold exactly 16 bytes");}
+    recomp_image::NintendoKeys keys;
+    keys.wii_common[0].set(key.data());
+    std::fill(key.begin(),key.end(),0);
+    disc.supply_keys(keys);
+}
+
+fs::path default_cache_root() {
+    if(const char* user=std::getenv("WIILLR_USER_DIR"); user && *user)return fs::path(user);
 #ifdef _WIN32
-    return offset<=INT64_MAX && !_fseeki64(file,static_cast<int64_t>(offset),SEEK_SET);
+    if(const char* local=std::getenv("LOCALAPPDATA"); local && *local)
+        return fs::path(local)/"RetroPortingToolKit"/"wiillr";
 #else
-    return offset<=INT64_MAX && !fseeko(file,static_cast<off_t>(offset),SEEK_SET);
+    if(const char* cache=std::getenv("XDG_CACHE_HOME"); cache && *cache)
+        return fs::path(cache)/"RetroPortingToolKit"/"wiillr";
+    if(const char* home=std::getenv("HOME"); home && *home)
+        return fs::path(home)/".cache"/"RetroPortingToolKit"/"wiillr";
 #endif
-}
-bool raw(FILE* file,uint64_t offset,void* output,size_t size){return seek(file,offset) && fread(output,1,size,file)==size;}
-void cbc(const wiillr::Aes128Key& key,const uint8_t* iv,uint8_t* data,size_t size){
-    std::array<uint8_t,16> previous;std::memcpy(previous.data(),iv,16);
-    for(size_t i=0;i<size;i+=16){
-        std::array<uint8_t,16> block,cipher;std::memcpy(block.data(),data+i,16);cipher=block;
-        wiillr::aes128_decrypt(key,block);
-        for(unsigned j=0;j<16;++j)data[i+j]=block[j]^previous[j];
-        previous=cipher;
-    }
-}
-std::array<uint8_t,20> sha1_1k(const uint8_t* data){
-    std::array<uint32_t,5> h={0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
-    for(unsigned i=0;i<1024;i+=64)wiillr::sha1_compress(h,data+i);
-    std::array<uint8_t,64> tail={0x80};tail[62]=0x20;
-    wiillr::sha1_compress(h,tail.data());
-    std::array<uint8_t,20> result;
-    for(unsigned i=0;i<20;++i)result[i]=uint8_t(h[i/4]>>(24-8*(i%4)));
-    return result;
+    fail("No per-user folder is available for the disc cache; set WIILLR_USER_DIR");
 }
 }
+
 struct WiiDisc {
-    FILE* file=nullptr;
-    uint64_t base=0,size=0,disc_size=0,partition=0,sector=UINT64_MAX;
+    std::unique_ptr<NintendoDisc> disc;
+    std::string image;
+    size_t game=0;
+    uint64_t partition=0,user_size=0;
     uint32_t ios=0;
-    wiillr::Aes128Key key{};
-    std::array<uint8_t,0x7c00> cache{};
-    ~WiiDisc(){if(file)fclose(file);}
 };
-extern "C" WiiDisc* wii_disc_open(const char* iso,const char* common_key){
-    if(!iso || !common_key)return nullptr;
-    auto d=std::make_unique<WiiDisc>();d->file=fopen(iso,"rb");
-    if(!d->file)return nullptr;
-#ifdef _WIN32
-    if(_fseeki64(d->file,0,SEEK_END))return nullptr;
-    const auto length=_ftelli64(d->file);
-#else
-    if(fseeko(d->file,0,SEEK_END))return nullptr;
-    const auto length=ftello(d->file);
-#endif
-    if(length<0)return nullptr;d->disc_size=uint64_t(length);
-    std::array<uint8_t,16> key;FILE* k=fopen(common_key,"rb");
-    if(!k)return nullptr;
-    const bool ok=fread(key.data(),1,16,k)==16 && fgetc(k)==EOF;fclose(k);if(!ok)return nullptr;
-    std::array<uint8_t,0x440> header{};
-    if(!raw(d->file,0,header.data(),0x100) || be32(header.data()+0x18)!=0x5d1c9ea3)return nullptr;
-    std::array<uint8_t,32> groups;
-    if(!raw(d->file,0x40000,groups.data(),groups.size()))return nullptr;
-    unsigned found=0;uint64_t partition=0;
-    for(unsigned group=0;group<4;++group){
-        const auto count=be32(groups.data()+group*8);const uint64_t table=uint64_t(be32(groups.data()+group*8+4))*4;
-        if(count>256)return nullptr;
-        for(unsigned i=0;i<count;++i){std::array<uint8_t,8> entry;
-            if(!raw(d->file,table+i*8,entry.data(),entry.size()))return nullptr;
-            if(be32(entry.data()+4)==0){partition=uint64_t(be32(entry.data()))*4;++found;}
-        }
+
+extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char* error,size_t capacity) {
+    report(error,capacity,"");
+    if(!image || !*image){report(error,capacity,"No Wii disc image was given");return nullptr;}
+    try {
+        auto d=std::make_unique<WiiDisc>();
+        d->image=image;
+        d->disc=std::make_unique<NintendoDisc>(fs::path(image));
+        NintendoDisc& disc=*d->disc;
+        if(disc.platform()!=NintendoDisc::Platform::Wii)fail("This is a GameCube disc image, not a Wii disc");
+        if(common_key && *common_key)supply_common_key(disc,common_key);
+        const auto& partitions=disc.wii_partitions();
+        size_t found=0;
+        for(size_t i=0;i<partitions.size();++i)if(partitions[i].type==0){d->game=i;++found;}
+        if(found!=1)fail("Expected exactly one Wii game partition, found "+std::to_string(found));
+        const auto& game=partitions[d->game];
+        if(!game.decryptable)
+            fail(std::string("Keys required: this ")+disc.container_name()+" image's game partition is encrypted with "
+                 "Wii common key "+std::to_string(game.common_key_index)+". Supply your own 16-byte common-key "
+                 "file after the image.");
+        d->partition=game.offset;d->user_size=game.user_size;
+        /* The partition header and TMD are stored unencrypted. */
+        std::array<uint8_t,0x2c0> header{};
+        disc.read_into(game.offset,header.data(),header.size());
+        std::array<uint8_t,0x1e4> tmd{};
+        if(be32(header.data()+0x2a4)<tmd.size())fail("Wii partition TMD is truncated");
+        disc.read_into(game.offset+uint64_t(be32(header.data()+0x2a8))*4,tmd.data(),tmd.size());
+        if(be32(tmd.data())!=0x10001 || be32(tmd.data()+0x184)!=1 ||
+           std::memcmp(tmd.data()+0x18c,header.data()+0x1dc,8))
+            fail("Wii partition TMD does not describe its ticket's title on an IOS");
+        d->ios=be32(tmd.data()+0x188);
+        /* The first decrypted read applies the core's wrong-key H0 check. */
+        std::array<uint8_t,0x440> boot{};
+        disc.read_wii_partition(d->game,0,boot.data(),boot.size());
+        return d.release();
+    } catch(const std::exception& failure) {
+        report(error,capacity,failure.what());
+        return nullptr;
     }
-    if(found!=1 || !raw(d->file,partition,header.data(),0x2c0) || header[0x1f1])return nullptr;
-    d->partition=partition;
-    std::array<uint8_t,16> iv{};std::memcpy(iv.data(),header.data()+0x1dc,8);
-    std::array<uint8_t,16> titlekey;std::memcpy(titlekey.data(),header.data()+0x1bf,16);
-    cbc(wiillr::aes128_expand(key),iv.data(),titlekey.data(),16);d->key=wiillr::aes128_expand(titlekey);
-    d->base=partition+uint64_t(be32(header.data()+0x2b8))*4;
-    const auto encrypted=uint64_t(be32(header.data()+0x2bc))*4;
-    if(!encrypted || encrypted%0x8000 || d->base>d->disc_size || encrypted>d->disc_size-d->base)return nullptr;
-    d->size=encrypted/0x8000*0x7c00;
-    const auto tmd=partition+uint64_t(be32(header.data()+0x2a8))*4;
-    std::array<uint8_t,0x1e4> metadata;
-    if(be32(header.data()+0x2a4)<metadata.size() || !raw(d->file,tmd,metadata.data(),metadata.size()) ||
-       be32(metadata.data())!=0x10001 || be32(metadata.data()+0x184)!=1 ||
-       std::memcmp(metadata.data()+0x18c,header.data()+0x1dc,8))return nullptr;
-    d->ios=be32(metadata.data()+0x188);
-    if(!wii_disc_read(d.get(),0,header.data(),0x440))return nullptr;
-    return d.release();
 }
 extern "C" bool wii_disc_read(WiiDisc* d,uint64_t offset,void* destination,size_t size){
-    if(!d || (!destination && size) || offset>d->size || size>d->size-offset)return false;
-    auto* output=static_cast<uint8_t*>(destination);
-    while(size){
-        const uint64_t index=offset/0x7c00;const size_t within=offset%0x7c00;
-        if(d->sector!=index){
-            std::array<uint8_t,0x8000> block;
-            if(!raw(d->file,d->base+index*0x8000,block.data(),block.size()))return false;
-            std::array<uint8_t,16> iv;std::memcpy(iv.data(),block.data()+0x3d0,16);
-            const std::array<uint8_t,16> zero{};
-            cbc(d->key,zero.data(),block.data(),0x400);cbc(d->key,iv.data(),block.data()+0x400,0x7c00);
-            for(unsigned n=0;n<31;++n){const auto hash=sha1_1k(block.data()+0x400+n*0x400);
-                if(std::memcmp(hash.data(),block.data()+n*20,20))return false;}
-            std::memcpy(d->cache.data(),block.data()+0x400,d->cache.size());d->sector=index;
-        }
-        const size_t amount=std::min(size,0x7c00-within);
-        std::memcpy(output,d->cache.data()+within,amount);output+=amount;offset+=amount;size-=amount;
+    if(!d || (!destination && size) || offset>d->user_size || size>d->user_size-offset)return false;
+    try {
+        d->disc->read_wii_partition(d->game,offset,destination,size);
+        return true;
+    } catch(const std::exception& failure) {
+        std::fprintf(stderr,"Wii disc read failed: %s\n",failure.what());
+        return false;
     }
-    return true;
 }
 extern "C" void wii_disc_close(WiiDisc* d){delete d;}
 extern "C" uint32_t wii_disc_ios(const WiiDisc* d){return d?d->ios:0;}
 extern "C" uint64_t wii_disc_partition(const WiiDisc* d){return d?d->partition:0;}
-extern "C" uint64_t wii_disc_size(const WiiDisc* d){return d?d->disc_size:0;}
+extern "C" uint64_t wii_disc_size(const WiiDisc* d){return d?d->disc->size():0;}
 extern "C" bool wii_disc_boot_header(WiiDisc* d,void* output,size_t size){return size==0x440 && wii_disc_read(d,0,output,size);}
+extern "C" const char* wii_disc_container(const WiiDisc* d){return d?d->disc->container_name():"";}
+extern "C" uint64_t wii_disc_absent_bytes(const WiiDisc* d){return d?d->disc->absent_bytes():0;}
+
+extern "C" bool wii_disc_mount_image(WiiDisc* d,const char* cache_root,char* path,size_t path_capacity,
+                                     char* error,size_t error_capacity) {
+    report(error,error_capacity,"");
+    if(!d || !path || !path_capacity){report(error,error_capacity,"No Wii disc is open");return false;}
+    try {
+        NintendoDisc& disc=*d->disc;
+        std::string selected;
+        if(disc.container()==NintendoDisc::Container::Plain) {
+            selected=d->image;
+        } else {
+            const fs::path source=fs::absolute(fs::path(d->image));
+            const auto modified=fs::last_write_time(source).time_since_epoch().count();
+            const std::string identity=source.generic_string()+"\n"+std::to_string(fs::file_size(source))+"\n"+
+                std::to_string(modified)+"\n"+std::to_string(disc.size());
+            const auto digest=wiillr::sha1(reinterpret_cast<const uint8_t*>(identity.data()),identity.size());
+            char name[48];
+            for(unsigned i=0;i<20;++i)std::snprintf(name+2*i,3,"%02x",digest[i]);
+            const fs::path folder=(cache_root && *cache_root?fs::path(cache_root):default_cache_root())/"disc-cache";
+            fs::create_directories(folder);
+            const fs::path cached=folder/(std::string(name)+".iso");
+            std::error_code ignored;
+            if(!(fs::is_regular_file(cached,ignored) && fs::file_size(cached,ignored)==disc.size())) {
+                if(disc.absent_bytes())
+                    std::fprintf(stderr,"Wii disc: this %s omits %llu bytes of the original disc; they read as zero\n",
+                                 disc.container_name(),(unsigned long long)disc.absent_bytes());
+                const fs::path pending=folder/(std::string(name)+".partial");
+                {
+                    FILE* out=std::fopen(pending.string().c_str(),"wb");
+                    if(!out)fail("Cannot create the disc cache file in "+folder.string());
+                    std::vector<unsigned char> buffer(4u<<20);
+                    bool ok=true;
+                    try {
+                        for(uint64_t at=0;ok && at<disc.size();) {
+                            const size_t take=size_t(std::min<uint64_t>(buffer.size(),disc.size()-at));
+                            disc.read_into(at,buffer.data(),take);
+                            ok=std::fwrite(buffer.data(),1,take,out)==take;
+                            at+=take;
+                        }
+                    } catch(...) {
+                        std::fclose(out);fs::remove(pending,ignored);throw;
+                    }
+                    if(std::fclose(out) || !ok){fs::remove(pending,ignored);fail("Cannot write the disc cache file");}
+                }
+                fs::remove(cached,ignored);
+                fs::rename(pending,cached);
+            }
+            selected=cached.string();
+        }
+        if(selected.size()+1>path_capacity)fail("The disc image path is too long");
+        std::memcpy(path,selected.c_str(),selected.size()+1);
+        return true;
+    } catch(const std::exception& failure) {
+        report(error,error_capacity,failure.what());
+        return false;
+    }
+}

@@ -19,6 +19,7 @@ PROVIDERS = {
     "recomp-compression-core": "WIILLR_COMPRESSION_SOURCE_DIR",
     "recomp-audio-core": "WIILLR_AUDIO_SOURCE_DIR",
     "recomp-mod-core": "WIILLR_MOD_SOURCE_DIR",
+    "recomp-image-core": "WIILLR_IMAGE_SOURCE_DIR",
     "recompcore": "WIILLR_DSP_DONOR_SOURCE",
     "bluewake": "WIILLR_DSP_HOST_SOURCE",
 }
