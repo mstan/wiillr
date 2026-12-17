@@ -56,6 +56,7 @@ set(WIILLR_PRESENTATION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-
 set(WIILLR_COMPRESSION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-compression-core" CACHE PATH "Shared program decoder")
 set(WIILLR_AUDIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-audio-core" CACHE PATH "Shared audio provider")
 set(WIILLR_MOD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-mod-core" CACHE PATH "Shared mod provider")
+set(WIILLR_IMAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-image-core" CACHE PATH "Shared disc image reader")
 # Only the core's header-only pacing and PNG interfaces are used here.
 add_library(wii_presentation INTERFACE)
 target_include_directories(wii_presentation INTERFACE "${WIILLR_PRESENTATION_SOURCE_DIR}/include")
@@ -175,7 +176,26 @@ endif()
 add_library(wii_peripherals STATIC src/peripherals.cpp)
 target_include_directories(wii_peripherals PUBLIC include ${WIILLR_CORE_SOURCE_DIR}/include ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
 target_link_libraries(wii_peripherals PUBLIC gcn_runtime_core)
-add_library(wii_boot STATIC src/boot.c src/dol.c src/disc.cpp src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
+# Wii disc images (plain ISO, CISO, GCZ, WIA, RVZ, WBFS): the pinned
+# recomp-image-core Nintendo profile owns containers, keys and decryption.
+if(NOT TARGET recomp-image-core::nintendo)
+  if(NOT EXISTS "${WIILLR_IMAGE_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Initialize the pinned recomp-image-core submodule")
+  endif()
+  set(_wiillr_testing "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory("${WIILLR_IMAGE_SOURCE_DIR}" shared-image EXCLUDE_FROM_ALL)
+  set(BUILD_TESTING "${_wiillr_testing}")
+  # The core is C++17 (its path code uses the C++17 u8string type); keep it
+  # there under this project's C++20 default.
+  set_target_properties(recomp_image_nintendo recomp_image_compressed PROPERTIES CXX_STANDARD 17)
+endif()
+add_library(wii_disc STATIC src/disc.cpp)
+target_include_directories(wii_disc PUBLIC include)
+target_link_libraries(wii_disc PRIVATE recomp-image-core::nintendo)
+add_executable(wiillr-disc-image src/disc_image.cpp)
+target_link_libraries(wiillr-disc-image PRIVATE wii_disc recomp-image-core::nintendo)
+add_library(wii_boot STATIC src/boot.c src/dol.c src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
   ${_wiillr_control_source} src/pacing.cpp src/review_hook.cpp
   src/audio_host.cpp
@@ -193,6 +213,7 @@ set_property(SOURCE src/pacing.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WIILLR_PACING_FIELD=$<STREQUAL:${WIILLR_PACING},field>)
 find_package(Threads REQUIRED)
 target_link_libraries(wii_boot PRIVATE Threads::Threads wii_peripherals wii_aes128)
+target_link_libraries(wii_boot PUBLIC wii_disc)
 target_link_libraries(wii_boot PUBLIC wii_presentation PRIVATE recomp-audio::core)
 if(TARGET SDL3::SDL3)
   set_property(SOURCE src/audio_host.cpp APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_HOST_AUDIO_SDL3=1)
@@ -624,9 +645,8 @@ add_executable(test_wii_dol tests/test_dol.c)
 target_link_libraries(test_wii_dol PRIVATE wii_boot)
 add_test(NAME wii_dol_launch COMMAND test_wii_dol)
 add_executable(test_wii_disc_reader tests/test_disc_reader.cpp)
-target_link_libraries(test_wii_disc_reader PRIVATE wii_boot)
-add_test(NAME wii_encrypted_disc_reader COMMAND "${Python3_EXECUTABLE}"
-  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_disc.py" "$<TARGET_FILE:test_wii_disc_reader>")
+target_link_libraries(test_wii_disc_reader PRIVATE wii_boot recomp-image-core::nintendo)
+add_test(NAME wii_encrypted_disc_reader COMMAND test_wii_disc_reader "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(test_wii_devices tests/test_devices.c)
 target_link_libraries(test_wii_devices PRIVATE wii_boot)
 add_test(NAME wii_pi_ipc COMMAND test_wii_devices)

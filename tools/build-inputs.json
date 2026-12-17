@@ -50,6 +50,10 @@
       "path": "deps/recomp-mod-core",
       "revision": "985ab006a1a38ffd0d2961b37ad52395075ee773"
     },
+    "recomp-image-core": {
+      "path": "deps/recomp-image-core",
+      "revision": "d04f147f3fd8977da0a4dcae205a5760c4cab30b"
+    },
     "recompcore": {
       "path": "deps/recompcore",
       "revision": "338a3dbcdd384142f0fe40db44e0cd1d1b0c61e4"

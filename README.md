@@ -24,6 +24,10 @@ builds install the Rust x86_64-pc-windows-gnu target. Universal macOS
 builds need both x86_64-apple-darwin and aarch64-apple-darwin targets.
 The compiled decoder ships with the game.
 
+Wii disc images (plain ISO, CISO, GCZ, WIA, RVZ, WBFS) are read through the
+pinned [image core](https://github.com/RetroPortingToolKit/recomp-image-core),
+which is built from the same submodule tree.
+
 Application identity, original-code bindings, game-specific presentation and
 release configuration belong to pinned consumers:
 

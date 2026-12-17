@@ -595,7 +595,7 @@ REAL_COMPONENT_EVIDENCE = {
     'dawn-abseil-a09ceefd': ([], b'?$Hash@_K@hash_internal@absl@@'),
     'dawn-spirv-tools-12a6f05b': ([], b'SPIRV-Tools v2026.2 12a6f05b92753f1cbbbc9e13612adc4c7b1c0c72'),
 }
-PROJECT_SOURCE_NOTICES = {'Dear-ImGui', 'fmt', 'mbedTLS', 'tiny-aes-c'}
+PROJECT_SOURCE_NOTICES = {'Dear-ImGui', 'fmt', 'mbedTLS', 'tiny-aes-c', 'provider-recomp-image-core'}
 
 
 class RealStaticCatalog(NoticeFixture):
