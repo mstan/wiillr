@@ -31,6 +31,18 @@ set(AURORA_DAWN_LINKAGE shared CACHE STRING "Dawn runtime linkage")
 set(AURORA_SDL3_PROVIDER system CACHE STRING "Use the same SDL3 as the CPU")
 set(AURORA_SDL3_LINKAGE shared CACHE STRING "SDL3 runtime linkage")
 add_subdirectory("${GXRUNTIME_DIR}" gxruntime EXCLUDE_FROM_ALL)
+# gc-wii-core native GX generates renderer recipe metadata with Python.
+find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+set(GCNLLR_PYTHON_EXECUTABLE "${Python3_EXECUTABLE}" CACHE FILEPATH "Interpreter for native GX build metadata")
+# gc-wii-core native GX consumes the pinned shared input and presentation cores.
+set(WIILLR_INPUT_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../external/recomp-input-core" CACHE PATH
+  "Pinned recomp-input-core source")
+set(WIILLR_PRESENTATION_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../external/recomp-presentation-core" CACHE PATH
+  "Pinned recomp-presentation-core source")
+set(RECOMP_INPUT_BUILD_TESTS OFF CACHE BOOL "Shared input component fixtures")
+add_subdirectory("${WIILLR_INPUT_SOURCE_DIR}" shared-input EXCLUDE_FROM_ALL)
+add_subdirectory("${WIILLR_PRESENTATION_SOURCE_DIR}" shared-presentation EXCLUDE_FROM_ALL)
+set_target_properties(recomp_input_core retro_presentation PROPERTIES POSITION_INDEPENDENT_CODE ON)
 include("${WIILLR_CORE_SOURCE_DIR}/native/gx/CMakeLists.txt")
 if(WIILLR_RELEASE_BIN_DIR)
   set_target_properties(gcnllr-native-gx PROPERTIES
