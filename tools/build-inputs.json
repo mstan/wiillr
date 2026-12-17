@@ -34,6 +34,18 @@
       "path": "deps/recomp-persistence-core",
       "revision": "6d5d4a17284a1871087d6c06575c505b8de29ba2"
     },
+    "recomp-presentation-core": {
+      "path": "deps/recomp-presentation-core",
+      "revision": "e9c85335718590903047776b510e4100fdbc140c"
+    },
+    "recomp-audio-core": {
+      "path": "deps/recomp-audio-core",
+      "revision": "3d8ede867da24be912cc88a94456a81127941993"
+    },
+    "recomp-mod-core": {
+      "path": "deps/recomp-mod-core",
+      "revision": "985ab006a1a38ffd0d2961b37ad52395075ee773"
+    },
     "recompcore": {
       "path": "deps/recompcore",
       "revision": "338a3dbcdd384142f0fe40db44e0cd1d1b0c61e4"

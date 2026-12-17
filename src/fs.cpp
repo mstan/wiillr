@@ -180,6 +180,20 @@ extern "C" bool wii_fs_menu_welcome_set_enabled(WiiFs* s,bool enabled) {
   auto data=std::to_array(menu_mod_settings);data[sizeof menu_mod_settings-3]=enabled?'1':'0';
   return profile_write(s,".wiillr-menu-mods",reinterpret_cast<const uint8_t*>(data.data()),data.size()-1);
 }
+extern "C" bool wii_fs_set_console_widescreen(WiiFs* s,bool widescreen) {
+  try {
+    if(!s)return false;
+    check_path(s,"/shared2/sys/SYSCONF");
+    std::array<uint8_t,16384> config{};uint32_t size=0;
+    if(!profile_read(s,"shared2/sys/SYSCONF",config.data(),uint32_t(config.size()),&size,uint32_t(config.size())) ||
+       size!=config.size())return false;
+    size_t aspect,bias;
+    if(!wii_menu_profile_fields(config.data(),config.size(),&aspect,&bias) || config[aspect]>1)return false;
+    if(config[aspect]==(widescreen?1:0))return true;
+    config[aspect]=widescreen?1:0;
+    return profile_write(s,"shared2/sys/SYSCONF",config.data(),uint32_t(config.size()),uint32_t(config.size()));
+  }catch(...){return false;}
+}
 extern "C" bool wii_fs_bt_read(void* user,uint8_t* data,uint32_t capacity,uint32_t* size) {
   return profile_read(static_cast<WiiFs*>(user),".wiillr-bluetooth",data,capacity,size);
 }

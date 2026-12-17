@@ -15,6 +15,9 @@ PROVIDERS = {
     "recomp-input-core": "RECOMP_INPUT_CORE_ROOT",
     "recomp-diagnostics-core": "WIILLR_DIAGNOSTICS_SOURCE_DIR",
     "recomp-persistence-core": "WIILLR_PERSISTENCE_SOURCE_DIR",
+    "recomp-presentation-core": "WIILLR_PRESENTATION_SOURCE_DIR",
+    "recomp-audio-core": "WIILLR_AUDIO_SOURCE_DIR",
+    "recomp-mod-core": "WIILLR_MOD_SOURCE_DIR",
     "recompcore": "WIILLR_DSP_DONOR_SOURCE",
     "bluewake": "WIILLR_DSP_HOST_SOURCE",
 }

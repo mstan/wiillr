@@ -13,7 +13,8 @@
 #include "launcher_profile.h"
 #include "launcher_settings.h"
 #include "sha256.h"
-#include "host/host_audio.h"
+#include "wiillr/audio_host.h"
+#include "wiillr/mod_catalog.h"
 #include <recomp_persistence/atomic_file.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -39,6 +40,9 @@ static bool product_active(const WiiGx*);
 static bool product_renderer_active(const WiiGx*);
 static void product_extent(const WiiGx*,unsigned,unsigned,bool);
 static const char* game_caption(const WiiGx*);
+/* Applies window, view and input bindings; the public entry also prepares a
+ * starting title. */
+static bool launcher_window(WiiGx*);
 static void session_cursor(bool hide) {
     /* Native settings can also change SDL cursor state; query the actual state. */
     if(hide==!SDL_CursorVisible())return;
@@ -95,6 +99,59 @@ static bool launch_devices_ready(const RecompLauncherCGameInfo* game) {
     return true;
 }
 
+/* Every launcher window, including the title policy's and the in-session one,
+ * shows the engine mod catalog (recomp-mod-core) before the title's own mods.
+ * The engine's Widescreen package replaces the Settings aspect control. */
+static bool mod_catalog_target(const RecompLauncherCGameInfo* game,const char* image,
+                               char* directory,size_t capacity,char* id,size_t id_capacity,unsigned char sha[32]) {
+    if(!game || !game->config_path || !game->name || !*game->name)return false;
+    const char* slash=strrchr(game->config_path,'/');const char* back=strrchr(game->config_path,'\\');
+    if(back && (!slash || back>slash))slash=back;
+    if(!slash || (size_t)(slash-game->config_path)>=capacity)return false;
+    memcpy(directory,game->config_path,(size_t)(slash-game->config_path));directory[slash-game->config_path]=0;
+    size_t n=0;bool dash=false;
+    for(const char* c=game->name;*c && n+1<id_capacity;++c) {
+        const char lower=(char)(*c>='A' && *c<='Z'?*c-'A'+'a':*c);
+        if((lower>='a' && lower<='z') || (lower>='0' && lower<='9')){id[n++]=lower;dash=false;}
+        else if(n && !dash){id[n++]='-';dash=true;}
+    }
+    while(n && id[n-1]=='-')--n;
+    id[n]=0;if(!n)return false;
+    size_t size=0;void* original=image && *image?SDL_LoadFile(image,&size):NULL;
+    if(original) {
+        recompui_sha256_compute(original,size,sha);SDL_free(original);return true;
+    }
+    static const unsigned char zero[32];
+    if(game->known_sha256 && game->num_known_sha256>0 && memcmp(game->known_sha256[0],zero,32)) {
+        memcpy(sha,game->known_sha256[0],32);return true;
+    }
+    return false;
+}
+static int launcher_run_window(const char* title,RecompLauncherCSettings* io,
+    const RecompLauncherCGameInfo* game,const char* assets,const char* image,char* out,size_t capacity) {
+    char directory[32768],id[96];unsigned char sha[32];
+    const bool catalog=mod_catalog_target(game,image,directory,sizeof directory,id,sizeof id,sha) &&
+        wii_mod_catalog_open(directory,id,sha,game->aspect_labels!=NULL);
+    RecompLauncherCGameInfo shown=*game;
+    shown.mods=wii_mod_catalog_provider(game->mods,game->in_session!=0);
+    if(catalog) {
+        /* Widescreen in Mods owns the view; Settings has no aspect control. */
+        shown.aspect_labels=NULL;shown.num_aspect_labels=0;shown.widescreen_supported=0;
+        const int view=wii_mod_catalog_view();
+        if(view>=0)io->aspect_index=view;
+    } else if(game->config_path) {
+        fprintf(stderr,"launcher: mod catalog unavailable (%s); title mods only\n",wii_mod_catalog_error());
+    }
+    const int action=recomp_launcher_run_window(title,io,&shown,assets,image,out,capacity);
+    if(catalog && action==RECOMP_LAUNCHER_RESULT_LAUNCH) {
+        (void)wii_mod_catalog_activate();
+        const int view=wii_mod_catalog_view();
+        if(view>=0)io->aspect_index=view;
+    }
+    return action;
+}
+#define recomp_launcher_run_window launcher_run_window
+
 #include WIILLR_LAUNCHER_POLICY
 #ifndef WIILLR_HAS_WAD_PACKAGE
 /* Older consumer policies retain their original startup entry. A new engine
@@ -115,7 +172,7 @@ static bool session_review(void* user,bool visible,u32 volume) {
         break;
     }
     SDL_free(windows);
-    if(!ok || !gcn_host_audio_set_volume(volume))return false;
+    if(!ok || !wii_audio_set_volume(volume))return false;
     char gain[8];snprintf(gain,sizeof gain,"%u",volume);
     if(!set_env("GCNLLR_RENDER_HIDDEN",visible?"0":"1") ||
        !set_env("GCN_AUDIO_VOLUME",gain))return false;
@@ -142,8 +199,8 @@ static bool session_settings(void* user) {
     wii_launcher_input_reset();
     char volume[8];snprintf(volume,sizeof volume,"%d",settings.enable_audio?settings.volume:0);
     if(!set_env("GCN_AUDIO_VOLUME",volume) ||
-       !gcn_host_audio_set_volume((u32)(settings.enable_audio?settings.volume:0)) ||
-       !wii_launcher_window(gx))gx->cpu->halted=true;
+       !wii_audio_set_volume((u32)(settings.enable_audio?settings.volume:0)) ||
+       !launcher_window(gx))gx->cpu->halted=true;
     wii_pacing_reset(&gx->machine->pacing);
     input_release=true;
     if(action==RECOMP_LAUNCHER_RESULT_QUIT)gx->quit=true;
@@ -201,6 +258,24 @@ static unsigned session_player_input(void* user,unsigned player,GcnllrPad* pad) 
 
 bool wii_launcher_window(WiiGx* gx) {
     if(!active)return true;
+    /* A title is starting: apply the console widescreen setting from Mods
+     * before the guest reads its settings. Off returns titles to 4:3. */
+    bool widescreen;
+    if(!wii_mod_catalog_ready()) {
+        /* Skip-launcher starts never opened a window; use the saved choices. */
+        char directory[32768],id[96];unsigned char sha[32];
+        if(mod_catalog_target(&game_info,boot_image,directory,sizeof directory,id,sizeof id,sha) &&
+           wii_mod_catalog_open(directory,id,sha,game_info.aspect_labels!=NULL)) {
+            const int view=wii_mod_catalog_view();
+            if(view>=0)settings.aspect_index=view;
+        }
+    }
+    if(gx->machine && gx->machine->ios.fs && wii_mod_catalog_console_widescreen(&widescreen) &&
+       !wii_fs_set_console_widescreen(gx->machine->ios.fs,widescreen))
+        fprintf(stderr,"launcher: could not apply the console widescreen setting; the title keeps its saved aspect\n");
+    return launcher_window(gx);
+}
+static bool launcher_window(WiiGx* gx) {
     static SDL_WindowID applied_window;
     static int applied_scale,applied_fullscreen,applied_view;
     const bool renderer=product_renderer_active(gx);
