@@ -344,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
                                if os.name != "nt" or not value.startswith("-DCMAKE_PREFIX_PATH=")]
             run(["cmake", "-S", str(ROOT / "cmake/gpu"), "-B", str(graphics), *graphics_common, *gpu_compiler,
                  *windows_sdk, "-DWIILLR_CORE_SOURCE_DIR=" + core.as_posix(),
+                 "-DWIILLR_INPUT_SOURCE_DIR=" + Path(providers["recomp-input-core"]["path"]).as_posix(),
+                 "-DWIILLR_PRESENTATION_SOURCE_DIR=" + Path(providers["recomp-presentation-core"]["path"]).as_posix(),
                  "-DGXRUNTIME_DIR=" + (graphics_source / "GXRuntime").as_posix(),
                  "-DWIILLR_RELEASE_BIN_DIR=" + binary.as_posix()], environment=gpu_environment)
 

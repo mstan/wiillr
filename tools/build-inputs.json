@@ -4,7 +4,7 @@
   "providers": {
     "gc-wii-core": {
       "path": "deps/gc-wii-core",
-      "revision": "25f92c2e235dc05c02eb9724d6ac3776fd79ee02"
+      "revision": "82701b6a754c5852a50f181f4481031114e61b86"
     },
     "gc-dsp-core": {
       "path": "deps/gc-wii-core/dsp_lle",
@@ -24,7 +24,7 @@
     },
     "recomp-input-core": {
       "path": "deps/recomp-input-core",
-      "revision": "9eb46f920365d14f544c28b653cfe07e21687670"
+      "revision": "f9f02c2a61fe01907f106f2f9429aa02d9aaeacd"
     },
     "recomp-diagnostics-core": {
       "path": "deps/recomp-diagnostics-core",
