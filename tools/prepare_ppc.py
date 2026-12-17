@@ -89,6 +89,7 @@ def main():
     p.add_argument('--dol',type=Path,action='append',default=[],help='Original DOL: union every initialized text page with captured variants')
     p.add_argument('--dol-code-range',nargs=2,type=lambda value:int(value,0),action='append',default=[],metavar=('START','END'),help='Explicit page-aligned executable range inside each original initialized DOL')
     p.add_argument('--program-code-range',nargs=3,action='append',default=[],metavar=('DOL','START','END'),help='A declared initialized code range belonging to one original program')
+    p.add_argument('--menu-setup',nargs=2,type=Path,metavar=('RSO','SEL'),help='Original Wii Menu setup library and export table')
     p.add_argument('--catalog',type=Path,action='append',default=[],help='Previously verified preparation root; repeat to combine title catalogs')
     p.add_argument('--compiler',type=Path,required=True)
     p.add_argument('--work-root',type=Path,required=True)
@@ -147,6 +148,14 @@ def main():
             # The existing generator ranks all records with a PC. Mark static
             # inputs honestly; these are never execution/miss claims.
             journals.append(json.dumps(dict(event='static_text_page',pc=int(name[:8],16),source_sha256=record['sha256']))+'\n')
+    if args.menu_setup:
+        import menu_setup
+        if not any(hashlib.sha1(path.read_bytes()).hexdigest()==menu_setup.BOOT for path in args.dol):
+            raise ValueError('Setup module requires its matching original Wii Menu')
+        for name,value in menu_setup.code_pages(*args.menu_setup).items():
+            if name in pages and pages[name][0]!=value[0]:raise ValueError('Conflicting setup code page')
+            pages[name]=value
+            journals.append(json.dumps(dict(event='static_setup_page',pc=int(name[:8],16),source_sha256=menu_setup.RSO))+'\n')
     if not pages:raise ValueError('No captured instructions')
     work=args.work_root.resolve();work.mkdir(parents=True,exist_ok=False)
     (work/'temp').mkdir()
@@ -173,6 +182,8 @@ def main():
         generator_sha256=sha(generator),pages={name:v[1] for name,v in pages.items()},
         generated={str(path.relative_to(work)):sha(path) for path in sorted((work/'generated').glob('**/*')) if path.is_file()},
         cpu='broadway',pc_namespaces='preserved',native_instruction_counters=1,execution='unrun static candidate',accepted=False)
+    if args.menu_setup:
+        identity['menu_setup']={p.name:sha(p) for p in args.menu_setup}
     (work/'prepared.json').write_text(json.dumps(identity,indent=2)+'\n')
     print(json.dumps(dict(work_root=str(work),variants=len(chunks),accepted=False)))
 if __name__=='__main__':main()
