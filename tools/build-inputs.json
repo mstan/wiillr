@@ -28,7 +28,7 @@
     },
     "recomp-diagnostics-core": {
       "path": "deps/recomp-diagnostics-core",
-      "revision": "7ffe0fb430004d3e25e84440cc2198543b3842cf"
+      "revision": "d68c0783fa2b0c262ef36323b6abb54ce6417211"
     },
     "recomp-persistence-core": {
       "path": "deps/recomp-persistence-core",
