@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include "wiillr/gx.h"
 struct WiiPackage;
+#ifdef WIILLR_DISC_PRODUCT
+#include "wiillr/disc.h"
+WiiDisc* wii_launcher_read_disc(const char* path,uint8_t** data,size_t* size,char* error,size_t capacity);
+#endif
 /* Package startup can import missing system files before producing boot args. */
 int wii_launcher_menu_package(struct WiiPackage*,bool force,bool check_only);
 /* -1 means a legacy consumer keeps the normal argument-based launcher entry. */

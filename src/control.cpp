@@ -104,6 +104,10 @@ struct WiiControl {
     WiiAudioStats audio{};
     wii_audio_get_stats(&audio);
     const auto dsp=machine->dsp.engine?gcn_dsp_engine_stats(machine->dsp.engine):GcnDspEngineStats{};
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+    GcWiiNativeInterpolationStats frames{};
+    wii_gx_interpolation_stats(gx,&frames);
+#endif
     GcnllrNativeGxStatus graphics{};
     if(gx->api)gx->api->status(&graphics);
     std::ostringstream out;
@@ -135,6 +139,8 @@ struct WiiControl {
         << ",\"mmio_reads\":" << machine->mmio_reads
         << ",\"mmio_writes\":" << machine->mmio_writes
         << ",\"ios_operations\":" << machine->ios.operations
+        << ",\"di_partition_reads\":" << machine->ios.partition_reads
+        << ",\"di_partition_bytes\":" << machine->ios.partition_bytes
         << ",\"ppc_interpreter\":" << gcn_interpreter_instruction_count()
         << ",\"ppc_misses\":" << gcn_interpreter_unique_miss_count()
         << ",\"dsp_native\":" << dsp.native_instructions
@@ -150,6 +156,10 @@ struct WiiControl {
         << ",\"gx_fifo_bytes\":" << graphics.fifo_bytes
         << ",\"gx_draws\":" << graphics.draws
         << ",\"gx_display_copies\":" << graphics.display_copies
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+        << ",\"gx_scanouts\":" << frames.scanouts << ",\"gx_shown\":" << frames.shown
+        << ",\"gx_generated\":" << frames.generated << ",\"gx_target_hz\":" << frames.target_hz
+#endif
         << ",\"gx_texture_copies\":" << graphics.texture_copies
         << ",\"vi_registers\":[";
     for(unsigned n=0;n<GCN_VI_SIZE/2;++n)out << (n?",":"") << machine->vi.reg[n];

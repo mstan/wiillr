@@ -178,7 +178,7 @@ static int launcher_run_window(const char* title,RecompLauncherCSettings* io,
 #define recomp_launcher_run_window launcher_run_window
 
 #include WIILLR_LAUNCHER_POLICY
-#ifndef WIILLR_HAS_WAD_PACKAGE
+#if !defined(WIILLR_HAS_WAD_PACKAGE) && !defined(WIILLR_DISC_PRODUCT)
 /* Older consumer policies retain their original startup entry. A new engine
  * pin must remain usable before each consumer adopts the WAD policy. */
 int wii_launcher_game_package(WiiPackage* package,bool force,bool check_only) {
@@ -341,6 +341,12 @@ static bool launcher_window(WiiGx* gx) {
      * new window or an explicit settings edit may replace its geometry. */
     const bool resize=applied_window!=window_id || applied_scale!=settings.window_scale ||
         applied_fullscreen!=settings.fullscreen || applied_view!=settings.aspect_index;
+#if defined(WIILLR_DISC_PRODUCT) && defined(GC_WII_NATIVE_INTERPOLATION_ABI)
+    const SDL_DisplayMode* mode=settings.frame_interp?
+        SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)):NULL;
+    if(settings.frame_interp && (!mode || !(mode->refresh_rate>0)))return false;
+    if(!wii_gx_set_interpolation(gx,mode?(u32)(mode->refresh_rate+0.5f):0))return false;
+#endif
     if(renderer && view_supported() && !product_set_view(gx,settings.aspect_index))return false;
     gx->host_input_user=gx;gx->host_input=session_input;
     gx->host_settings=renderer || pointing?session_settings:NULL;

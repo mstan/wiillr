@@ -23,3 +23,23 @@ target_link_libraries(wiillr-nand-setup PRIVATE wii_nand_setup wii_system_backup
 if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_link_options(wiillr-nand-setup PRIVATE -municode)
 endif()
+
+# Wii disc images (plain ISO, CISO, GCZ, WIA, RVZ, WBFS): the pinned
+# recomp-image-core Nintendo profile owns containers, keys and decryption.
+if(NOT TARGET recomp-image-core::nintendo)
+  if(NOT EXISTS "${WIILLR_IMAGE_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Initialize the pinned recomp-image-core submodule")
+  endif()
+  set(_wiillr_testing "${BUILD_TESTING}")
+  set(BUILD_TESTING OFF)
+  add_subdirectory("${WIILLR_IMAGE_SOURCE_DIR}" shared-image EXCLUDE_FROM_ALL)
+  set(BUILD_TESTING "${_wiillr_testing}")
+  # The core is C++17 (its path code uses the C++17 u8string type); keep it
+  # there under this project's C++20 default.
+  set_target_properties(recomp_image_nintendo recomp_image_compressed PROPERTIES CXX_STANDARD 17)
+endif()
+add_library(wii_disc STATIC src/disc.cpp)
+target_include_directories(wii_disc PUBLIC include)
+target_link_libraries(wii_disc PRIVATE recomp-image-core::nintendo)
+add_executable(wiillr-disc-image src/disc_image.cpp)
+target_link_libraries(wiillr-disc-image PRIVATE wii_disc recomp-image-core::nintendo)

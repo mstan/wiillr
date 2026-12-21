@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#define WII_DISC_REMOTES @WIILLR_DISC_REMOTES@
+#define WII_DISC_ID "@_disc_id@"
+#define WII_DISC_NUMBER @_disc_number@
+#define WII_DISC_REVISION @_disc_revision@
+#define WII_DISC_DIGEST {@_disc_digest@}
+#define WII_DISC_GID @_disc_gid@
+#define WII_DISC_BOOT "@_disc_boot@"
+#define WII_DISC_IR_WIDTH @WIILLR_DISC_IR_WIDTH@
+#define WII_DISC_IR_HEIGHT @WIILLR_DISC_IR_HEIGHT@
+#define WII_DISC_IR_WIDE_WIDTH @WIILLR_DISC_IR_WIDE_WIDTH@

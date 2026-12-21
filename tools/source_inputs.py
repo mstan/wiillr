@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-"""Produce the native catalog from original channel/system files and public source."""
+"""Produce the native catalog from original disc/channel/system files and public source."""
 from __future__ import annotations
-import hashlib,json,os,re,subprocess,sys
+import hashlib,json,os,re,subprocess,sys,tempfile
 from pathlib import Path
 from build import ROOT,digest,find_tool,run
 from product import load
@@ -75,6 +75,14 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
         original=description['original']
         row={'title_id':title,'boot_sha1':expected,'program':original.get('program'),
              'code_ranges':original.get('code_ranges',[])}
+        if description['package'].get('Import')=='disc':
+            disc=original.get('disc',{})
+            if (not re.fullmatch('[A-Z0-9]{6}',disc.get('id','')) or
+                    any(type(disc.get(k)) is not int or not 0<=disc[k]<=255 for k in ('number','revision')) or
+                    not re.fullmatch('[0-9a-f]{64}',disc.get('dol_sha256','')) or
+                    title!='00010000'+disc['id'][:4].encode('ascii').hex() or row['program']):
+                raise ValueError('Invalid original Wii disc identity')
+            row['disc']={**disc,'ios':int(description['package']['Ios']),'group_id':int(description['package']['Gid'])}
         if row['program'] and (not re.fullmatch('[0-9a-f]{40}',row['program'].get('sha1','')) or
                                not isinstance(row['program'].get('content_index'),int)):
             raise ValueError('Invalid original program content identity')
@@ -83,10 +91,31 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
         if row not in result:result.append(row)
     return result
 
-def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->Path:
+def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,directory:Path):
+    """Keep only the supported main DOL. No keys or disc contents in receipts."""
+    expected=program['disc']
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        dest=Path(tmp)/'inspection'
+        cmd=[str(reader),'inspect',str(source)]
+        if common_key:cmd.append(str(common_key.resolve(strict=True)))
+        report=json.loads(subprocess.check_output([*cmd,'--extract',str(dest)]))
+        boot=dest/'sys/main.dol'
+        if (report['disc_id']!=expected['id'] or report['disc_number']!=expected['number'] or
+                report['revision']!=expected['revision'] or report['title_id']!=program['title_id'] or
+                int(report['ios'],16)!=0x100000000+expected['ios'] or report['group_id']!=expected['group_id'] or
+                report['executables'][0]['sha1']!=program['boot_sha1'] or digest(boot)!=expected['dol_sha256']):
+            raise ValueError('Select the supported original Wii disc and revision')
+        return boot.read_bytes(),dict(kind='disc',title_id=program['title_id'],boot_sha256=expected['dol_sha256'],
+                                      apploader=report['apploader'],game_partition=report['game_partition'])
+
+def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,common_key:Path|None=None)->Path:
     source=source.resolve(strict=True);directory=directory.resolve();directory.mkdir(parents=True,exist_ok=True)
     programs=original_programs(product,directory)
-    channel=source.is_file() and source.suffix.lower()=='.wad'
+    disc='disc' in programs[0]
+    if disc and (len(programs)!=1 or backup or not source.is_file()):
+        raise ValueError('A disc product requires a single original Wii disc image')
+    if common_key and not disc:raise ValueError('--common-key is for disc products')
+    channel=not disc and source.is_file() and source.suffix.lower()=='.wad'
     if channel and backup is None:raise ValueError('Channel preparation needs your original BootMii system backup')
     system=(backup.resolve(strict=True) if channel else source)
     from wii import boot_content
@@ -100,7 +129,7 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
                 path=content.parent/(item['id']+'.app')
                 directory_programs[-1]['program_sha256']=digest(path)
     source_identity={'path':str(source),'sha256':digest(source) if source.is_file() else None,
-                     'system_sha256':digest(system) if system.is_file() else None,
+                     'system_sha256':digest(system) if not disc and system.is_file() else None,
                      'programs':programs,'directory_programs':directory_programs,
                      'generator_sha256':{name:digest(ROOT/'tools'/name) for name in ('source_inputs.py','prepare_ppc.py')}}
     if any((entry.get('program') or {}).get('compression') == 'lz11' for entry in programs):
@@ -122,6 +151,9 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
         path=compiler_root/os.fsdecode(name)
         if path.is_file():compiler_identity.update(name+b'\0'+bytes.fromhex(digest(path)))
     source_identity['compiler_sources_sha256']=compiler_identity.hexdigest()
+    if disc:
+        for name in ('src/disc.cpp','src/disc_image.cpp','tools/build-inputs.json'):
+            source_identity['generator_sha256'][name]=digest(ROOT/name)
     key=hashlib.sha256(json.dumps(source_identity,sort_keys=True).encode()).hexdigest()[:20]
     destination=directory/'source-inputs'/key;destination.mkdir(parents=True,exist_ok=True)
     stamp=destination/'inputs.json'
@@ -151,13 +183,14 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
          '-DWIILLR_SOURCE_TOOLS_ONLY=ON',
          *compiler_options,
          *['-D'+value for value in cmake_definitions(providers)]],environment=environment)
-    run(['cmake','--build',str(tools),'--parallel',str(jobs),'--target','dolrecomp','wiillr-nand-setup'],environment=environment)
-    setup=find_tool(tools,'wiillr-nand-setup',extension)
+    reader='wiillr-disc-image' if disc else 'wiillr-nand-setup'
+    run(['cmake','--build',str(tools),'--parallel',str(jobs),'--target','dolrecomp',reader],environment=environment)
+    setup=find_tool(tools,reader,extension)
     compiler=find_tool(tools,'dolrecomp',extension)
     # Both products compose their partner's native code. Read those original
     # programs from the same system backup, never from a private catalog.
     nand=system
-    if system.is_file():
+    if not disc and system.is_file():
         nand=directory/'source-nand'
         if not nand.exists():run([str(setup),'import',str(system),str(nand)])
     from wii import boot_content
@@ -165,7 +198,10 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int)->
     for index,program in enumerate(programs):
         title=program['title_id'];expected_boot=program['boot_sha1']
         boot=destination/('original-'+title+'.dol')
-        if channel and index==0:
+        if disc:
+            data,original=read_disc(setup,source,common_key,program,destination)
+            boot.write_bytes(data)
+        elif channel and index==0:
             key=destination/'build-key.pending'
             if key.exists():raise ValueError('A previous key import needs review before resuming')
             try:

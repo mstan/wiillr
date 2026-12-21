@@ -222,7 +222,11 @@ static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
         u8* data=malloc(size?size:1);
         if(!data)return 0;
         const bool ok=wii_disc_read(ios->disc,(u64)read_be32(packet+8)*4,data,size);
-        if(ok)for(u32 n=0;n<size;++n)mem_write8_cia(cpu,output+n,data[n],cpu->pc);
+        if(ok) {
+            for(u32 n=0;n<size;++n)mem_write8_cia(cpu,output+n,data[n],cpu->pc);
+            ++ios->partition_reads;
+            ios->partition_bytes+=size;
+        }
         free(data);ios->result=ok?1:2;return 1;
     }
     case 0x12:case 0x70:case 0x8d:case 0xa4:case 0xe0: {

@@ -12,6 +12,9 @@
 #include <string>
 #include <vector>
 
+#ifdef WIILLR_DISC_PRODUCT
+extern "C" int wii_disc_commit_mods(rmod_context*,const char*,char*,size_t);
+#endif
 namespace {
 namespace fs=std::filesystem;
 constexpr char Package[]="wii-presentation";
@@ -282,9 +285,17 @@ int install_archive(void*,const char* path) {
 }
 int commit(void*,const char* image) {
     catalog.error.clear();
+#ifdef WIILLR_DISC_PRODUCT
+    // ISO and compressed disc containers share the original DOL identity.
+    char detail[512]{};
+    if(catalog.ready && !wii_disc_commit_mods(catalog.context,image,detail,sizeof detail)) {
+        catalog.error=*detail?detail:rmod_error(catalog.context);return 0;
+    }
+#else
     if(catalog.ready && !rmod_commit(catalog.context,image)) {
         catalog.error=rmod_error(catalog.context);return 0;
     }
+#endif
     const auto* p=product();
     return !p || !p->commit || p->commit(p->ctx,image);
 }

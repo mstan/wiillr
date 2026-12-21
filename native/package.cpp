@@ -46,6 +46,9 @@ struct WiiPackage {
 #ifndef WIILLR_PACKAGE_DSP_HLE
 #define WIILLR_PACKAGE_DSP_HLE 0
 #endif
+#ifdef WIILLR_DISC_PRODUCT
+#include "disc_product.h"
+#endif
 #ifndef WIILLR_GAME_PACKAGE_IOS
 #define WIILLR_GAME_PACKAGE_IOS 0
 #endif
@@ -92,7 +95,12 @@ std::map<std::string,std::string> read_config(const fs::path& path) {
     for(const char* key:{"Boot","Graphics","DspRom","DspCoef","Uid","Gid","Ios"})
         need(result.contains(key),"Incomplete package launch description");
     need(result.contains("Nand")!=result.contains("Import"),"Select installed data or WAD import in game.ini");
+#ifdef WIILLR_DISC_PRODUCT
+    need(result.contains("Import") && result.at("Import")=="disc" && result.at("Boot")==WII_DISC_BOOT &&
+         result.at("Gid")==std::to_string(WII_DISC_GID),"The disc profile does not match this game");
+#else
     if(result.contains("Import"))need(result.at("Import")=="wad","Unsupported game import format");
+#endif
     if(result.contains("Name"))need(result.at("Name").size()<=128 && result.at("Name").find_first_of("\r\n/\\")==std::string::npos,"Invalid package name");
     if(result.contains("DisableHomeMenu"))need(result.at("DisableHomeMenu")=="0" || result.at("DisableHomeMenu")=="1","Invalid HOME menu mod setting");
     need(result.size()==8+(result.contains("Name")?1:0)+(result.contains("DisableHomeMenu")?1:0),"Unknown package launch setting");return result;
@@ -367,7 +375,8 @@ extern "C" WiiPackage* wii_package_open(const char* base_text,const char* user_t
             need(parts.size()>30 && parts.starts_with("title/") && parts[14]=='/' && parts[23]=='/',"Invalid game title boot path");
             const auto title_text=parts.substr(6,8)+parts.substr(15,8);
             const auto parsed=std::from_chars(title_text.data(),title_text.data()+title_text.size(),package->game_title,16);
-            need(parsed.ec==std::errc{} && parsed.ptr==title_text.data()+16 && (package->game_title>>32)==0x10001,"Invalid WAD game identity");
+            const unsigned kind=config.at("Import")=="disc"?0x10000:0x10001;
+            need(parsed.ec==std::errc{} && parsed.ptr==title_text.data()+16 && (package->game_title>>32)==kind,"Invalid game identity");
             if(profile==user/"nand")fresh_profile(profile,package->game_title,uid);
             package->uid=std::to_string(profile_uid(profile,package->game_title));
         }

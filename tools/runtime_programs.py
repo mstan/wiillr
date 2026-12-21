@@ -15,6 +15,11 @@ def write_program_table(product: dict, providers: dict, inputs: Path, output: Pa
     compressed = False
     for row in original_programs(product, output.parent, providers):
         program = row['program']
+        if row.get('disc'):
+            expected=row['disc']['dol_sha256']
+            if (recorded!=[row] or originals.get(row['title_id'],{}).get('boot_sha256')!=expected or
+                    [item['sha256'] for item in catalog['dol_inputs']]!=[expected]):
+                raise ValueError('Disc product differs from the original compiled catalog')
         if not program:
             continue  # A normal DOL retains its own original entry stub.
         matches = [item for item in recorded if item.get('title_id') == row['title_id']]

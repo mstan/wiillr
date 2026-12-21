@@ -31,6 +31,7 @@ find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(WIILLR_SOURCE_TOOLS_ONLY "Build only original-input preparation utilities" OFF)
+set(WIILLR_IMAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-image-core" CACHE PATH "Shared disc image reader")
 if(WIILLR_SOURCE_TOOLS_ONLY)
   set(WIILLR_POWERPC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/powerpc-recomp-core" CACHE PATH "Shared PowerPC source")
   set(WIILLR_PERSISTENCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-persistence-core" CACHE PATH "Shared persistence provider")
@@ -56,7 +57,6 @@ set(WIILLR_PRESENTATION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-
 set(WIILLR_COMPRESSION_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-compression-core" CACHE PATH "Shared program decoder")
 set(WIILLR_AUDIO_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-audio-core" CACHE PATH "Shared audio provider")
 set(WIILLR_MOD_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-mod-core" CACHE PATH "Shared mod provider")
-set(WIILLR_IMAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/recomp-image-core" CACHE PATH "Shared disc image reader")
 # Only the core's header-only pacing and PNG interfaces are used here.
 add_library(wii_presentation INTERFACE)
 target_include_directories(wii_presentation INTERFACE "${WIILLR_PRESENTATION_SOURCE_DIR}/include")
@@ -176,25 +176,6 @@ endif()
 add_library(wii_peripherals STATIC src/peripherals.cpp)
 target_include_directories(wii_peripherals PUBLIC include ${WIILLR_CORE_SOURCE_DIR}/include ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
 target_link_libraries(wii_peripherals PUBLIC gcn_runtime_core)
-# Wii disc images (plain ISO, CISO, GCZ, WIA, RVZ, WBFS): the pinned
-# recomp-image-core Nintendo profile owns containers, keys and decryption.
-if(NOT TARGET recomp-image-core::nintendo)
-  if(NOT EXISTS "${WIILLR_IMAGE_SOURCE_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "Initialize the pinned recomp-image-core submodule")
-  endif()
-  set(_wiillr_testing "${BUILD_TESTING}")
-  set(BUILD_TESTING OFF)
-  add_subdirectory("${WIILLR_IMAGE_SOURCE_DIR}" shared-image EXCLUDE_FROM_ALL)
-  set(BUILD_TESTING "${_wiillr_testing}")
-  # The core is C++17 (its path code uses the C++17 u8string type); keep it
-  # there under this project's C++20 default.
-  set_target_properties(recomp_image_nintendo recomp_image_compressed PROPERTIES CXX_STANDARD 17)
-endif()
-add_library(wii_disc STATIC src/disc.cpp)
-target_include_directories(wii_disc PUBLIC include)
-target_link_libraries(wii_disc PRIVATE recomp-image-core::nintendo)
-add_executable(wiillr-disc-image src/disc_image.cpp)
-target_link_libraries(wiillr-disc-image PRIVATE wii_disc recomp-image-core::nintendo)
 add_library(wii_boot STATIC src/boot.c src/dol.c src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
   ${_wiillr_control_source} src/pacing.cpp src/review_hook.cpp
@@ -600,6 +581,10 @@ if(WIILLR_PPC_GENERATED_DIR)
     set_property(SOURCE src/launcher.c APPEND PROPERTY COMPILE_DEFINITIONS "WIILLR_LAUNCHER_POLICY=\"${WIILLR_LAUNCHER_POLICY}\"")
     target_sources(wiillr-native PRIVATE src/launcher.c src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})
     target_sources(wiillr-native PRIVATE native/package.cpp native/mod_catalog.cpp)
+    if(DEFINED _disc_ios)
+      target_include_directories(wiillr-native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+      target_compile_definitions(wiillr-native PRIVATE WIILLR_DISC_PRODUCT=1 WIILLR_UPRIGHT_REMOTE=1 WIILLR_GAME_PACKAGE_IOS=${_disc_ios})
+    endif()
     add_subdirectory("${WIILLR_MOD_SOURCE_DIR}" shared-mods)
     target_link_libraries(wiillr-native PRIVATE SDL3::SDL3 wii_wad wii_nand_setup recomp-persistence-core::core recomp-input::core
       recomp-mod-core::core)

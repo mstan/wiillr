@@ -245,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, help="Archives (default: dist)")
     parser.add_argument("--inputs", "--inputs-dir", dest="inputs_dir", type=Path, help="Verified build-input directory or ZIP; not runtime NAND/game data")
     parser.add_argument("--inputs-sha256", help="Expected SHA-256 for a different trusted build-input ZIP")
-    parser.add_argument("--source",type=Path,help="Original channel WAD, BootMii backup or extracted NAND; generate a source catalog")
+    parser.add_argument("--source",type=Path,help="Original Wii disc, channel WAD, BootMii backup or extracted NAND; generate a source catalog")
+    parser.add_argument("--common-key",type=Path,help="Your Wii common-key file for an encrypted disc")
     parser.add_argument("--system-backup",type=Path,help="Original BootMii backup for reading the channel decryption key")
     parser.add_argument("--check", action="store_true", help="Check inputs and basic build prerequisites without compiling or packaging")
     parser.add_argument("--configure-only",action="store_true",help="Generate and configure this product without compiling or packaging it")
@@ -277,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
             name,value=definition.split('=',1)
             if name in PROVIDERS.values():os.environ[name]=value
         from source_inputs import prepare
-        args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs)
+        args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs,args.common_key)
     inputs = input_bundle(args.inputs_dir, build, args.inputs_sha256)
     identity = verify_inputs(inputs, game, product.get("catalog"))
     providers = resolve_providers(ROOT, inputs, game, args.cmake_definition)
@@ -401,6 +402,12 @@ def main(argv: list[str] | None = None) -> int:
         library = "gcnllr-native-gx.dll" if os.name == "nt" else "libgcnllr-native-gx." + ("dylib" if sys.platform == "darwin" else "so")
         if not (binary / library).is_file():
             raise ValueError("Native graphics target did not produce " + library)
+        if product['package'].get('Import')=='disc':
+            # The unpackaged development executable uses the normal Play path.
+            values={'Name':product['name'],**product['package'],'Graphics':library,'DspRom':'hle','DspCoef':'hle'}
+            if any('\n' in str(v) or '\r' in str(v) for v in values.values()):
+                raise ValueError('Invalid launcher configuration')
+            (binary/'game.ini').write_text('[Game]\n'+''.join(f'{k}={v}\n' for k,v in values.items()),encoding='utf-8')
         products.update(native_exe=str(binary / ("wiillr-native" + extension)), gx_library=str(binary / library))
         graphics_cache = (graphics / "CMakeCache.txt").read_text()
         for line in graphics_cache.splitlines():
@@ -451,6 +458,16 @@ def main(argv: list[str] | None = None) -> int:
         decoder = Path((cpu / "compression-library.txt").read_text()).resolve(strict=True)
         products["runtime_libraries"].append(str(decoder))
         products["dependency_dirs"].append(str(decoder.parent))
+    if game and os.name == "nt" and args.no_package and product['package'].get('Import') == 'disc':
+        # The native GX loader deliberately excludes PATH. Keep unpackaged
+        # Play usable with the same runtime closure as a packaged build.
+        from artifact_closure import windows_closure
+        seeds = [Path(products['native_exe']), Path(products['gx_library'])]
+        for companion in map(Path, products['runtime_libraries']):
+            target = binary / companion.name
+            copy_product(companion, target)
+            seeds.append(target)
+        windows_closure(seeds, binary, list(map(Path, products['dependency_dirs'])), arch)
     licenses = build / "licenses"
     licenses.mkdir(exist_ok=True)
     if inputs and (inputs / "LICENSES").is_dir():

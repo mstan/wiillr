@@ -7,6 +7,7 @@
 #include "gcnllr/native_video.h"
 #include "gcnllr/native_presentation.h"
 #include "gcnllr/native_resolution.h"
+#include "gcnllr/native_display.h"
 typedef struct {
     void* library;
     void* output;
@@ -41,6 +42,11 @@ typedef struct {
 #define WIILLR_GX_INPUT_FOCUSED 2u
 typedef unsigned (*WiiGxPlayerInput)(void*,unsigned,GcnllrPad*);
 bool wii_gx_set_player_input(WiiGx*,WiiGxPlayerInput,void*);
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+bool wii_gx_set_interpolation(WiiGx*,u32 hz);
+void wii_gx_interpolation_stats(const WiiGx*,GcWiiNativeInterpolationStats*);
+#endif
+bool wii_gx_console_view(WiiGx*,bool wide,unsigned ir_width,unsigned ir_height);
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx*,uint16_t x,uint16_t y);
 bool wii_gx_start(WiiGx*,WiiMachine*,CPUState*,const char* library,const char* data,const char* cache);
 bool wii_gx_tick(WiiGx*);

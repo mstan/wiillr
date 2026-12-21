@@ -9,7 +9,7 @@
  * bounded container before changing either value; unknown settings stay byte
  * exact. No guessed replacement, insertion, or existing-profile migration. */
 static inline unsigned wii_menu_profile_word(const uint8_t* p){return (unsigned)p[0]<<8|p[1];}
-static inline bool wii_menu_profile_fields(const uint8_t* p,size_t size,size_t* aspect,size_t* bias){
+static inline bool wii_profile_display_fields(const uint8_t* p,size_t size,size_t* aspect,size_t* bias){
     if(!p || size!=16384 || memcmp(p,"SCv0",4) || memcmp(p+size-4,"SCed",4))return false;
     const unsigned count=wii_menu_profile_word(p+4);const size_t table=6+2*((size_t)count+1);
     if(table>size-4)return false;
@@ -28,7 +28,11 @@ static inline bool wii_menu_profile_fields(const uint8_t* p,size_t size,size_t* 
         if(n==6 && !memcmp(name,"IPL.AR",6)){if(*aspect || type!=3)return false;*aspect=at;}
         if(n==6 && !memcmp(name,"IPL.CB",6)){if(*bias || type!=5)return false;*bias=at;}
     }
-    return *aspect && *bias;
+    /* Standalone profiles can have a display setting without clock bias. */
+    return *aspect!=0;
+}
+static inline bool wii_menu_profile_fields(const uint8_t* p,size_t size,size_t* aspect,size_t* bias){
+    return wii_profile_display_fields(p,size,aspect,bias) && *bias!=0;
 }
 static inline bool wii_menu_profile_seed(uint8_t* p,size_t size){
     size_t aspect,bias;if(!wii_menu_profile_fields(p,size,&aspect,&bias))return false;

@@ -10,6 +10,23 @@ From a title checkout:
 python wiillr/tools/title.py --title product.json build --source /path/to/original-input --build-dir /path/to/build --cache-dir /path/to/shared-cache --jobs 2
 ```
 
+For a disc title, use the supported original Wii disc image as `--source`.
+Supply your console's 16-byte common key as `--common-key /path/to/key.bin`
+when reading an encrypted partition. Keep both inputs outside the source tree.
+The product declares `Import` as `disc` and sets `WIILLR_DISC_REMOTES` to the
+number of local Wii Remotes before including the engine's
+`cmake/DiscProduct.cmake`. The builder checks the disc ID, disc number,
+revision, IOS, title identity and main DOL digest before generating the
+catalog. This path supports a single main executable. Titles loading other
+programs also need their runtime program definitions.
+
+For an unpackaged development build, add `--no-package --cmake-definition
+WIILLR_DEVELOPMENT=ON`. The resulting `bin/game.ini` describes the title.
+Use the matching runtime libraries from the build products. On first launch,
+choose the key in Settings and the original game disc in the launcher.
+The launcher remembers the file paths in the local profile. The original
+image remains read-only and native saves use the profile's writable NAND.
+
 A channel uses its original WAD as `--source` and also needs
 `--system-backup /path/to/nand.bin`, an original BootMii backup. A system title
 uses its supported original NAND backup or extracted NAND directory. The

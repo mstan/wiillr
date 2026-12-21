@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* IOS4 v3 / IOS35 v3608 / IOS37 v5663 / IOS80 v6944 launch-memory layout, recorded in:
+/* IOS4 v3 / IOS21 v1039 / IOS35 v3608 / IOS37 v5663 / IOS80 v6944 launch-memory layout, recorded in:
  * dolphin-emu/dolphin Source/Core/Core/IOS/{IOS,VersionInfo}.cpp.
  * Values are boot-contract metadata, never captured execution state. The
  * original ARM kernel implementations remain separate execution routes. */
@@ -19,6 +19,7 @@ bool wii_native_ios_boot_memory(CPUState* cpu,u32 major) {
         0x00040003,0x00081006,0xdeadbeef,0xdeadbeef,0xdeadbeef,0xdeadbeef,
         0x0000ff01,0xdeadbeef,0
     };
+    if(major==21)values[17]=0x00030110;
     if(major==35 || major==37 || major==80) {
         values[8]=values[13]=0x93600000;
         values[10]=values[12]=0x935e0000;

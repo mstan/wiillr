@@ -444,6 +444,7 @@ static int run(int argc, char** argv) {
     u32 ios_profile=4;
     if(argc>=3 && !strcmp(argv[argc-2],"--ios-profile")) {
         if(!strcmp(argv[argc-1],"4"))ios_profile=4;
+        else if(!strcmp(argv[argc-1],"21") && WIILLR_IOS_NATIVE)ios_profile=21;
         else if(!strcmp(argv[argc-1],"35") && WIILLR_IOS_NATIVE)ios_profile=35;
         else if(!strcmp(argv[argc-1],"37") && WIILLR_IOS_NATIVE)ios_profile=37;
         else if(!strcmp(argv[argc-1],"80") && WIILLR_IOS_NATIVE)ios_profile=80;
@@ -456,10 +457,10 @@ static int run(int argc, char** argv) {
     }
     if (argc != 5 && argc != 7 && argc != 8 && argc != 10) {
 #if WIILLR_PPC_STATIC
-        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
+        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|21|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
 #else
         fprintf(stderr, "usage: wiillr-discover ORIGINAL-DOL MAX-STEPS MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID]\n"
-                        "[--gx LIB DATA CACHE] [--ios-profile 4|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
+                        "[--gx LIB DATA CACHE] [--ios-profile 4|21|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
                         "Discovery only; all guest instructions are interpreted. STOP-PC=0 disables.\n");
 #endif
         return 2;
@@ -490,74 +491,93 @@ static int run(int argc, char** argv) {
                 launcher_force,launcher_check,launcher_image,sizeof launcher_image);
         if(action || launcher_check)return action==1?0:action;
         argv[1]=launcher_image;
+#ifdef WIILLR_DISC_PRODUCT
+        disc_path=launcher_image;
+#endif
     }
 #endif
-    FILE* input = fopen(argv[1], "rb");
-    if (!input) return 2;
-    if (fseek(input, 0, SEEK_END)) { fclose(input); return 2; }
-    long length = ftell(input);
-    if (length < 0x100 || length > 0x5800000 || fseek(input, 0, SEEK_SET)) {
-        fclose(input); return 2;
+    u8* image=NULL;
+    size_t got=0;
+    WiiDisc* disc=NULL;
+#ifdef WIILLR_DISC_PRODUCT
+    if(launcher) {
+        disc=wii_launcher_read_disc(disc_path,&image,&got,package_error,sizeof package_error);
+        if(!disc)return 2;
+    } else
+#endif
+    {
+        FILE* input = fopen(argv[1], "rb");
+        if (!input) return 2;
+        if (fseek(input, 0, SEEK_END)) { fclose(input); return 2; }
+        long length = ftell(input);
+        if (length < 0x100 || length > 0x5800000 || fseek(input, 0, SEEK_SET)) {
+            fclose(input); return 2;
+        }
+        image = malloc((size_t)length);
+        if (!image) { fclose(input); return 2; }
+        got = fread(image, 1, (size_t)length, input);
+        fclose(input);
+        if(got!=(size_t)length){fprintf(stderr,"could not read the whole title image\n");free(image);wii_disc_close(disc);return 2;}
     }
-    u8* image = malloc((size_t)length);
-    if (!image) { fclose(input); return 2; }
-    size_t got = fread(image, 1, (size_t)length, input);
-    fclose(input);
-    if(got!=(size_t)length){fprintf(stderr,"could not read the whole title image\n");free(image);return 2;}
 #ifdef RECOMP_LAUNCHER
     if(launcher && !(menu_launcher?wii_launcher_menu_verify(image,got):wii_launcher_verify(image,got))) {
-        fprintf(stderr,"launcher: boot content changed after selection\n");free(image);return 2;
+        fprintf(stderr,"launcher: boot content changed after selection\n");free(image);wii_disc_close(disc);return 2;
     }
 #endif
     WiiFs* nand=NULL;
     if(argc==8 || argc==10) {
         errno=0;unsigned long uid=strtoul(argv[argc-2],&end,10);
-        if(errno || !*argv[argc-2] || *end || uid>0xfffffffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
+        if(errno || !*argv[argc-2] || *end || uid>0xfffffffful){fprintf(stderr,"invalid user or group id\n");free(image);wii_disc_close(disc);return 2;}
         errno=0;unsigned long gid=strtoul(argv[argc-1],&end,10);
-        if(errno || !*argv[argc-1] || *end || gid>0xfffful){fprintf(stderr,"invalid user or group id\n");free(image);return 2;}
+        if(errno || !*argv[argc-1] || *end || gid>0xfffful){fprintf(stderr,"invalid user or group id\n");free(image);wii_disc_close(disc);return 2;}
 #if WIILLR_IOS_NATIVE
         nand=wii_fs_mount(argv[argc-3],(u32)uid,(u16)gid);
-        if(!nand){fprintf(stderr,"invalid copied NAND profile\n");free(image);return 2;}
+        if(!nand){fprintf(stderr,"invalid copied NAND profile\n");free(image);wii_disc_close(disc);return 2;}
 #else
-        fprintf(stderr,"filesystem needs the build-selected native IOS provider\n");free(image);return 2;
+        fprintf(stderr,"filesystem needs the build-selected native IOS provider\n");free(image);wii_disc_close(disc);return 2;
 #endif
     }
     bool direct_entry=false;
-    if(nand) {
+    if(nand && !disc_path) {
         WiiTitleLaunch original={0};original.image=image;original.size=(u32)got;
         const bool installed=wii_fs_boot_title(nand,&original.title);
         /* Without declared programs, an unresolved profile title keeps the
          * original start route; with them, it cannot be checked, so stop. */
         if(!installed && wii_program_declared()) {
             fprintf(stderr,"Cannot prepare the original game: the installed title for this profile was not found\n");
-            wii_fs_unmount(nand);free(image);return 2;
+            wii_fs_unmount(nand);free(image);wii_disc_close(disc);return 2;
         }
         const bool prepared=!installed || wii_program_prepare(nand,&original,&direct_entry);
         image=original.image;got=original.size;
-        if(!prepared){wii_fs_unmount(nand);free(image);return 2;}
+        if(!prepared){wii_fs_unmount(nand);free(image);wii_disc_close(disc);return 2;}
     }
     CPUState cpu;
-    if (!cpu_init(&cpu)) {wii_fs_unmount(nand);free(image);return 2;}
+    if (!cpu_init(&cpu)) {wii_fs_unmount(nand);free(image);wii_disc_close(disc);return 2;}
     u32 entry;
     if (!cpu_alloc_mem2(&cpu, WII_MEM2_SIZE) ||
         !wii_native_ios_boot_memory(&cpu,ios_profile) ||
         !wii_dol_load(&cpu, image, got, &entry)) {
         fprintf(stderr, "invalid or unsupported title image\n");
-        wii_fs_unmount(nand);cpu_free(&cpu);free(image);return 2;
+        wii_fs_unmount(nand);cpu_free(&cpu);free(image);wii_disc_close(disc);return 2;
     }
-    if(direct_entry)wii_native_program_boot(&cpu);
+    if(direct_entry || (launcher && disc_path))wii_native_program_boot(&cpu);
     free(image);
-    WiiDisc* disc=NULL;
     char disc_mount[32768];
     if(disc_path) {
         char disc_error[512];
-        disc=wii_disc_open(disc_path,disc_key,disc_error,sizeof disc_error);
+        if(!disc)disc=wii_disc_open(disc_path,disc_key,disc_error,sizeof disc_error);
         if(!disc) {
             fprintf(stderr,"Wii disc: %s\n",disc_error);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
         if(!wii_disc_boot_memory(&cpu,disc)) {
             fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
+#ifdef WIILLR_DISC_PRODUCT
+        if(launcher && !wii_fs_bind_disc(nand,cpu.ram)) {
+            fprintf(stderr,"Could not prepare the disc save directory\n");
+            wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
+        }
+#endif
         if(!wii_disc_mount_image(disc,NULL,disc_mount,sizeof disc_mount,disc_error,sizeof disc_error)) {
             fprintf(stderr,"Wii disc: %s\n",disc_error);wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }

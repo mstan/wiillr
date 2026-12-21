@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/gx.h"
+#include "gcnllr/native_display.h"
 #include "debug/cost_ring.h"
 #include "wiillr/pointer.h"
 #include "wiillr/remote_input.h"
@@ -50,8 +51,47 @@ static struct {
     bool sent[3],active;
 } players;
 static bool release_players(WiiGx*,bool);
+/* A Wii disc can use the console's anamorphic mode without a game renderer.
+ * Map the pointer through the same aspect as the displayed VI image. */
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+static const WiiGx* interpolation_owner;
+static const GcWiiNativeInterpolationApi* interpolation;
+bool wii_gx_set_interpolation(WiiGx* g,u32 hz) {
+    const GcWiiNativeInterpolationGetApi get=(GcWiiNativeInterpolationGetApi)
+        wii_gx_extension(g,"gc_wii_native_interpolation_get_api");
+    const GcWiiNativeInterpolationApi* api=get?get(GC_WII_NATIVE_INTERPOLATION_ABI):NULL;
+    if(!api)return hz==0;
+    if(!api->set_target(hz))return false;
+    interpolation_owner=g;interpolation=api;
+    return true;
+}
+void wii_gx_interpolation_stats(const WiiGx* g,GcWiiNativeInterpolationStats* stats) {
+    memset(stats,0,sizeof *stats);
+    if(interpolation && g==interpolation_owner)interpolation->stats(stats);
+}
+#endif
+static const WiiGx* wide_console;
+static const WiiGx* calibrated_console;
+static unsigned camera_width,camera_height;
+bool wii_gx_console_view(WiiGx* gx,bool wide,unsigned ir_width,unsigned ir_height) {
+    if(!gx || !gx->library)return false;
+    const GcWiiNativeDisplayGetApi get=(GcWiiNativeDisplayGetApi)wii_gx_extension(gx,"gc_wii_native_display_get_api");
+    const GcWiiNativeDisplayApi* display=get?get(GC_WII_NATIVE_DISPLAY_ABI):NULL;
+    if(!display || !display->set_aspect(wide?16:4,wide?9:3))return false;
+    wide_console=wide?gx:NULL;
+    calibrated_console=ir_width && ir_height?gx:NULL;
+    camera_width=ir_width;camera_height=ir_height;
+    return true;
+}
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx* gx,uint16_t x,uint16_t y) {
-    const bool widescreen=product_gx_widescreen(gx);
+    if(gx && gx==calibrated_console) {
+        /* The title reads mirrored, centered IR coordinates. Keep that
+         * transform identical for the physical and diagnostic pointer. */
+        return (WiiPointerCamera){
+            (uint16_t)(512+camera_width/2-((u32)x*camera_width+32767)/65535),
+            (uint16_t)(384-camera_height/2+((u32)y*camera_height+32767)/65535)};
+    }
+    const bool widescreen=(gx && wide_console==gx) || product_gx_widescreen(gx);
     return wii_pointer_camera_view(x,y,widescreen);
 }
 bool wii_gx_set_player_input(WiiGx* g,WiiGxPlayerInput poll,void* user) {
@@ -273,6 +313,12 @@ bool wii_gx_tick(WiiGx* g) {
             if(!width || !height || width>1024 || height>1024 || extent>0xffffffffu ||
                !resolve(g,address,(u32)extent,&range))return false;
             if(g->presentation && !g->presentation->select_source(address))return false;
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+            if(g==interpolation_owner && interpolation) {
+                const u64 cycles=g->cpu->cycles;
+                interpolation->set_time(cycles/729*1000+(cycles%729)*1000/729);
+            }
+#endif
             const int resident=wii_gx_output_present(g,address,width,height,stride);
             if(resident<0 || (!resident && !g->api->present(range.bytes,width,height,stride)))return false;
             g->scanout_address=address;g->scanout_width=width;g->scanout_height=height;g->scanout_stride=stride;
@@ -357,6 +403,11 @@ void wii_gx_stop(WiiGx* g) {
     if(g->machine && g->machine->hollywood.video_user==g) {
         g->machine->hollywood.idle_dimming=NULL;g->machine->hollywood.video_user=NULL;
     }
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+    if(g==interpolation_owner){interpolation_owner=NULL;interpolation=NULL;}
+#endif
+    if(g==wide_console)wide_console=NULL;
+    if(g==calibrated_console)calibrated_console=NULL;
     g->video=NULL;g->presentation=NULL;g->resolution=NULL;
     product_gx_stop();
     if(g->machine) {g->machine->gx_fifo=NULL;g->machine->gx_peek=NULL;g->machine->gx_user=NULL;gcn_gp_set_drain_hook(&g->machine->gp,NULL,NULL);}

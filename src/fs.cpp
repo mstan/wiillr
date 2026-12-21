@@ -28,6 +28,7 @@ struct WiiFs {
   uint16_t gid;
   const uint32_t boot_uid;
   const uint16_t boot_gid;
+  uint64_t disc_title=0;
   uint32_t content_handles=0;
   struct FileContext {uint32_t uid=0;uint16_t gid=0;bool valid=false;};
   std::array<FileContext,16> file_contexts{};
@@ -188,7 +189,7 @@ extern "C" bool wii_fs_set_console_widescreen(WiiFs* s,bool widescreen) {
     if(!profile_read(s,"shared2/sys/SYSCONF",config.data(),uint32_t(config.size()),&size,uint32_t(config.size())) ||
        size!=config.size())return false;
     size_t aspect,bias;
-    if(!wii_menu_profile_fields(config.data(),config.size(),&aspect,&bias) || config[aspect]>1)return false;
+    if(!wii_profile_display_fields(config.data(),config.size(),&aspect,&bias) || config[aspect]>1)return false;
     if(config[aspect]==(widescreen?1:0))return true;
     config[aspect]=widescreen?1:0;
     return profile_write(s,"shared2/sys/SYSCONF",config.data(),uint32_t(config.size()),uint32_t(config.size()));
@@ -335,7 +336,34 @@ extern "C" int32_t wii_fs_network_config_write(WiiFs* s,const uint8_t* data) {
     return wrote && *wrote==WIILLR_NETWORK_CONFIG_SIZE?0:-117;
   }catch(const std::exception&){return -117;}
 }
+extern "C" bool wii_fs_bind_disc(WiiFs* s,const uint8_t id[6]) {
+  try {
+    if(!s || !id || s->boot_gid!=(uint16_t(id[4])<<8|id[5]))return false;
+    const uint64_t title=UINT64_C(0x0001000000000000)|be32(id);
+    File::IOFile users((s->root/"sys/uid.sys").generic_string(),"rb");
+    if(!users || users.GetSize()%12 || users.GetSize()>0x100000)return false;
+    uint8_t record[12];unsigned matches=0;
+    while(users.ReadArray(record,12)) {
+      if(be32(record+8)!=s->boot_uid)continue;
+      if((uint64_t(be32(record))<<32|be32(record+4))!=title)return false;
+      ++matches;
+    }
+    if(matches!=1)return false;
+    const nand::Modes parent{nand::Mode::ReadWrite,nand::Mode::Read,nand::Mode::Read};
+    const nand::Modes save{nand::Mode::ReadWrite,nand::Mode::None,nand::Mode::None};
+    char root[48];std::snprintf(root,sizeof root,"/title/00010000/%08x",uint32_t(title));
+    const std::string data=std::string(root)+"/data";
+    for(const char* path:{"/title","/title/00010000",static_cast<const char*>(root),data.c_str()}) {
+      const auto rc=s->backend.CreateDirectory(0,0,path,0,parent);
+      if((rc!=nand::ResultCode::Success && rc!=nand::ResultCode::AlreadyExists) ||
+         !fs::is_directory(s->root/(path+1)))return false;
+    }
+    if(s->backend.SetMetadata(0,data,s->boot_uid,s->boot_gid,0,save)!=nand::ResultCode::Success)return false;
+    s->disc_title=title;return true;
+  }catch(...){return false;}
+}
 extern "C" bool wii_fs_boot_title(WiiFs* s,uint64_t* title) {
+  if(s && s->disc_title){*title=s->disc_title;return true;}
   try {
     File::IOFile users((s->root/"sys/uid.sys").generic_string(),"rb");
     if(!users || users.GetSize()%12 || users.GetSize()>0x100000)return false;

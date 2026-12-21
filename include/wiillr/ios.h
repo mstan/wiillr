@@ -15,6 +15,8 @@ typedef struct {
     u32 message,command;
     s32 result;
     u64 ready_at,operations;
+    /* Completed IOS partition transfers only. Excludes boot and host inspection. */
+    u64 partition_reads,partition_bytes;
     u64 unsupported_requests,unsupported_devices,unsupported_commands;
     u32 event_message,event_output,event_fd;
     bool event_waiting,event_ready;

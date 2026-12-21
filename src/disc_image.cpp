@@ -187,6 +187,11 @@ int inspect(const char* image,const char* key,const char* extract) {
     std::array<uint8_t,0x2c0> header{};metadata.read_into(game.offset,header.data(),header.size());
     std::array<uint8_t,0x1e4> tmd{};metadata.read_into(game.offset+uint64_t(be32(header.data()+0x2a8))*4,tmd.data(),tmd.size());
     const auto boot=read_game(disc,0,0x440);
+    const auto loader_header=read_game(disc,0x2440,0x20);
+    const uint64_t loader_size=0x20ull+be32(loader_header.data()+0x14)+be32(loader_header.data()+0x18);
+    const auto loader=read_game(disc,0x2440,loader_size);
+    Sha1 loader_sha;loader_sha.update(loader.data(),loader.size());
+    char loader_entry[16];std::snprintf(loader_entry,sizeof loader_entry,"%08x",be32(loader.data()+0x10));
     const auto listing=files(disc,boot,game.user_size);
     std::vector<File> executables{{"sys/main.dol",uint64_t(be32(boot.data()+0x420))*4,0}};
     for(const auto& f:listing) {
@@ -195,7 +200,9 @@ int inspect(const char* image,const char* key,const char* extract) {
     }
     if(extract && !fs::create_directory(fs::path(extract)))fail("The extraction directory must be new");
     std::string report="{\n  \"schema\": 2,\n  \"disc_id\": \""+json_text(metadata.game_id())+"\",\n  \"revision\": "+
-        std::to_string(metadata.disc_version())+",\n  \"container\": \""+wii_disc_container(disc)+"\",\n  \"disc_size\": "+
+        std::to_string(metadata.disc_version())+",\n  \"disc_number\": "+std::to_string(metadata.disc_number())+
+        ",\n  \"apploader\": {\"offset\": 9280, \"size\": "+std::to_string(loader_size)+
+        ", \"entry\": \""+loader_entry+"\", \"sha1\": \""+loader_sha.finish()+"\"}"+",\n  \"container\": \""+wii_disc_container(disc)+"\",\n  \"disc_size\": "+
         std::to_string(metadata.size())+",\n  \"absent_bytes\": "+std::to_string(metadata.absent_bytes())+
         ",\n  \"partitions\": [";
     bool first=true;

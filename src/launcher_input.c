@@ -23,12 +23,23 @@ static const int buttons[11]={SDL_GAMEPAD_BUTTON_DPAD_UP,SDL_GAMEPAD_BUTTON_DPAD
     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER};
 static const uint16_t pad_bits[11]={8,4,1,2,0x200,0x100,0x1000,0x40,0x400,0x800,0x10};
 
+/* The UI always labels the physical Remote buttons. Translate 1,2,A,B
+ * into the host pad order used by wii_remote_buttons for this hold. */
+static int host_slot(int slot) {
+#if WIILLR_UPRIGHT_REMOTE
+    static const int upright[11]={0,1,2,3,9,8,6,7,5,4,10};
+    return upright[slot];
+#else
+    return slot;
+#endif
+}
+
 void wii_launcher_input_defaults(RecompLauncherCSettings* s) {
     for(unsigned player=0;player<4;++player) {
         s->deadzone[player]=12;
         for(int b=0;b<11;++b) {
-            s->player_key_bind[player][b]=player?0:keys[b];
-            s->player_pad_bind[player][b]=RECOMP_LAUNCHER_PAD_BUTTON(buttons[b]);
+            s->player_key_bind[player][b]=player?0:keys[host_slot(b)];
+            s->player_pad_bind[player][b]=RECOMP_LAUNCHER_PAD_BUTTON(buttons[host_slot(b)]);
         }
         s->player_pad_bind[player][10]=RECOMP_LAUNCHER_PAD_AXIS(SDL_GAMEPAD_AXIS_LEFT_TRIGGER,1);
         const int pointer_keys[4]={SDL_SCANCODE_I,SDL_SCANCODE_K,SDL_SCANCODE_J,SDL_SCANCODE_L};
@@ -95,12 +106,12 @@ GcnllrPad wii_launcher_input_map_player(const RecompLauncherCSettings* s,const W
             held=pad_down(input,binding,threshold);
             /* Conventional left-stick alias only while the original D-pad
              * assignment remains. A remap/unbind removes this alias too. */
-            if(b<4 && binding==RECOMP_LAUNCHER_PAD_BUTTON(buttons[b])) {
+            if(b<4 && binding==RECOMP_LAUNCHER_PAD_BUTTON(buttons[host_slot(b)])) {
                 int axis=b<2?SDL_GAMEPAD_AXIS_LEFTY:SDL_GAMEPAD_AXIS_LEFTX;
                 held=held || axis_down(input,axis,b==1 || b==3,threshold);
             }
         }
-        if(held)pad.buttons|=pad_bits[b];
+        if(held)pad.buttons|=pad_bits[host_slot(b)];
     }
     /* Console Sync is separate from the Remote's gameplay button bindings.
      * Keep a way to pair a fresh copied NAND even with a gamepad selected. */
