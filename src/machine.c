@@ -7,11 +7,64 @@
 #endif
 #include "cpu/timing.h"
 #include "memory/memory.h"
+#include "gc_wii/fifo_reader.h"
 #ifdef WIILLR_MACHINE_POLICY
 #include WIILLR_MACHINE_POLICY
 #endif
 #include <stdio.h>
 #include <string.h>
+
+static inline bool register_CP(u32 physical,unsigned width) {
+    return (physical>=0x0c000000u && physical+width<=0x0c000000u+GCN_CP_SIZE &&
+       (width==2 || width==4) && !(physical&(width-1)));
+}
+static inline bool register_PE(u32 physical,unsigned width) {
+    return (physical>=0x0c001000u && physical+width<=0x0c001000u+GCN_PE_SIZE &&
+       (width==2 || width==4) && !(physical&(width-1)));
+}
+static inline bool register_SI(u32 physical,unsigned width) {
+    return (physical >= 0x0d006400u && physical + width <= 0x0d006400u + GCN_SI_SIZE &&
+        width == 4 && !(physical & 3));
+}
+static inline bool register_DI(u32 physical,unsigned width) {
+    return (physical >= 0x0d006000u && physical < 0x0d006028u && width == 4 && !(physical & 3));
+}
+static inline bool register_EXI(u32 physical,unsigned width) {
+    return (physical >= 0x0d006800u && physical + width <= 0x0d006800u + GCN_EXI_REGISTER_BYTES &&
+        width == 4 && !(physical & 3));
+}
+static inline bool register_AI(u32 physical,unsigned width) {
+    return (physical >= 0x0d006c00u && physical < 0x0d006c10u && width == 4 && !(physical & 3));
+}
+static inline bool register_MI(u32 physical,unsigned width) {
+    return (physical >= 0x0c004000u && physical + width <= 0x0c004000u + GCN_MI_SIZE &&
+        (width == 1 || width == 2 || width == 4) && !(physical & (width - 1)));
+}
+static inline bool register_VI(u32 physical,unsigned width) {
+    return (physical >= 0x0c002000u && physical + width <= 0x0c002000u + GCN_VI_SIZE &&
+        (width == 1 || width == 2 || width == 4) && !(physical & (width - 1)));
+}
+static inline bool register_PI(u32 physical,unsigned width,bool writing) {
+    return (!writing || width==4u) && (physical >= 0x0c003000u && physical < 0x0c003000u + GCN_PI_SIZE &&
+        (width == 1 || width == 2 || width == 4) && !(physical & (width - 1)));
+}
+
+/* These same predicates guard both the actual bus transfer and admission
+ * from a generated body. Conditional DSP operations and EFB reads
+ * remain in the checked page until their exact handler accepts. */
+bool wii_machine_native_register(const WiiMachine* m,u32 address,unsigned width,bool writing) {
+    const u32 p=address&0x3fffffffu;
+    if(p>=0x0c008000u && p<0x0c008000u+GCN_GP_SIZE)
+        return writing && wii_machine_private_gather(m) && p+width<=0x0c008000u+GCN_GP_SIZE &&
+            (width==1 || width==2 || width==4 || width==8) && !(address&(width-1u));
+    if(p>=0x0c005000u && p<0x0c005000u+GCN_DSP_SIZE)
+        return wii_dsp_native_register(&m->dsp,p-0x0c005000u,width,writing);
+    if(p>=0x0d000000u && p<0x0d000040u)
+        return width==4 && wii_ipc_register(p-0x0d000000u);
+    return register_CP(p,width) || register_PE(p,width) || register_VI(p,width) ||
+           register_PI(p,width,writing) || register_MI(p,width) || register_DI(p,width) ||
+           register_SI(p,width) || register_EXI(p,width) || register_AI(p,width);
+}
 
 enum WiiMmioDevice {
     WII_MMIO_NONE, WII_MMIO_CP, WII_MMIO_PE, WII_MMIO_VI, WII_MMIO_PI,
@@ -89,26 +142,22 @@ static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
     switch(mmio_device(physical)) { default:
 #endif
     WII_MMIO_CASE(CP)
-    if(physical>=0x0c000000u && physical+width<=0x0c000000u+GCN_CP_SIZE &&
-       (width==2 || width==4) && !(address&(width-1)))
+    if(register_CP(physical,width))
         return gcn_cp_read(&m->cp,cpu,physical|0xc0000000u,width);
     WII_MMIO_CASE(PE)
-    if(physical>=0x0c001000u && physical+width<=0x0c001000u+GCN_PE_SIZE &&
-       (width==2 || width==4) && !(address&(width-1)))
+    if(register_PE(physical,width))
         return gcn_pe_read(&m->pe,cpu,physical|0xc0000000u,width);
     WII_MMIO_CASE(SI)
-    if (physical >= 0x0d006400u && physical + width <= 0x0d006400u + GCN_SI_SIZE &&
-        width == 4 && !(address & 3))
+    if (register_SI(physical,width))
         return gcn_si_read(&m->si, cpu, GCN_SI_BASE + physical - 0x0d006400u, width);
     WII_MMIO_CASE(DI)
-    if (physical >= 0x0d006000u && physical < 0x0d006028u && width == 4 && !(address & 3))
+    if (register_DI(physical,width))
         return gcn_di_read(&m->di, cpu, GCN_DI_BASE + physical - 0x0d006000u, width);
     WII_MMIO_CASE(EXI)
-    if (physical >= 0x0d006800u && physical + width <= 0x0d006800u + GCN_EXI_REGISTER_BYTES &&
-        width == 4 && !(address & 3))
+    if (register_EXI(physical,width))
         return gcn_exi_read(&m->exi, cpu, GCN_EXI_BASE + physical - 0x0d006800u, width);
     WII_MMIO_CASE(AI)
-    if (physical >= 0x0d006c00u && physical < 0x0d006c10u && width == 4 && !(address & 3))
+    if (register_AI(physical,width))
         return gcn_ai_read(&m->ai, cpu, GCN_AI_BASE + physical - 0x0d006c00u, width);
     WII_MMIO_CASE(DSP)
     if (physical >= 0x0c005000u && physical + width <= 0x0c005000u + GCN_DSP_SIZE) {
@@ -116,12 +165,10 @@ static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
         if (wii_dsp_read(&m->dsp, physical - 0x0c005000u, width, &value)) return value;
     }
     WII_MMIO_CASE(MI)
-    if (physical >= 0x0c004000u && physical + width <= 0x0c004000u + GCN_MI_SIZE &&
-        (width == 1 || width == 2 || width == 4) && !(address & (width - 1)))
+    if (register_MI(physical,width))
         return gcn_mi_read(&m->mi, cpu, physical | 0xc0000000u, width);
     WII_MMIO_CASE(VI)
-    if (physical >= 0x0c002000u && physical + width <= 0x0c002000u + GCN_VI_SIZE &&
-        (width == 1 || width == 2 || width == 4) && !(address & (width - 1)))
+    if (register_VI(physical,width))
         return gcn_vi_read(&m->vi, cpu, physical | 0xc0000000u, width);
     WII_MMIO_CASE(IPC)
     if (physical >= 0x0d000000u && physical < 0x0d000040u && width == 4 && !(address & 3)) {
@@ -130,8 +177,7 @@ static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
         if (wii_ipc_read(&m->ipc, physical - 0x0d000000u, &value)) return value;
     }
     WII_MMIO_CASE(PI)
-    if (physical >= 0x0c003000u && physical < 0x0c003000u + GCN_PI_SIZE &&
-        (width == 1 || width == 2 || width == 4) && !(address & (width - 1))) {
+    if (register_PI(physical,width,false)) {
         u32 value = gcn_pi_read(&m->pi, cpu, (physical | 0xc0000000u) & ~3u, 4);
         return width == 4 ? value : (value >> ((4 - width - (address & 3)) * 8)) &
                                            ((1u << (width * 8)) - 1);
@@ -140,6 +186,26 @@ static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
     }
 #endif
     access->mapped=false;return 0;
+}
+
+/* The typed native gather and checked bus share the exact publication
+ * path after observing earlier CP work at the instruction timestamp. */
+void wii_machine_gather_write(WiiMachine* m,CPUState* cpu,u32 address,u64 value,u8 width) {
+#ifdef WIILLR_MACHINE_POLICY
+    if(product_gather(m,cpu,address,value,width))return;
+#endif
+    ++m->gx_cpu_gather_writes;m->gx_cpu_gather_bytes+=width;
+    if(m->gx_native_owner) {
+        ++m->gx_cpu_gather_rejected;
+        fprintf(stderr,"Native graphics owner %s rejected CPU gather write pc=%08x lr=%08x address=%08x width=%u\n",m->gx_native_owner,cpu->pc,cpu->lr,address,width);
+        cpu->halted=true;return;
+    }
+    u32 available;
+    if(m->gp.count+width>=32 && (!gcn_mem_resolve(cpu,m->pi.reg[GCN_PI_FIFO_WPTR>>2],&available) || available<32)) {
+        fprintf(stderr,"invalid GX gather address=%08x\n",m->pi.reg[GCN_PI_FIFO_WPTR>>2]);cpu->halted=true;return;
+    }
+    if(width==8) {gcn_gp_write(&m->gp,cpu,address,(u32)(value>>32),4);gcn_gp_write(&m->gp,cpu,address+4,(u32)value,4);}
+    else gcn_gp_write(&m->gp,cpu,address,(u32)value,width);
 }
 
 static void write_mapped(CPUState* cpu,DeviceAccess* access) {
@@ -173,13 +239,11 @@ static void write_mapped(CPUState* cpu,DeviceAccess* access) {
     switch(mmio_device(physical)) { default:
 #endif
     WII_MMIO_CASE(CP)
-    if(physical>=0x0c000000u && physical+width<=0x0c000000u+GCN_CP_SIZE &&
-       (width==2 || width==4) && !(address&(width-1))) {
+    if(register_CP(physical,width)) {
         gcn_cp_write(&m->cp,cpu,physical|0xc0000000u,(u32)value,width);return;
     }
     WII_MMIO_CASE(PE)
-    if(physical>=0x0c001000u && physical+width<=0x0c001000u+GCN_PE_SIZE &&
-       (width==2 || width==4) && !(address&(width-1))) {
+    if(register_PE(physical,width)) {
         gcn_pe_write(&m->pe,cpu,physical|0xc0000000u,(u32)value,width);return;
     }
     WII_MMIO_CASE(GP)
@@ -188,43 +252,27 @@ static void write_mapped(CPUState* cpu,DeviceAccess* access) {
 #endif
     if(physical>=0x0c008000u && physical+width<=0x0c008000u+GCN_GP_SIZE &&
        (width==1 || width==2 || width==4 || width==8) && !(address&(width-1))) {
-#ifdef WIILLR_MACHINE_POLICY
-        if(product_gather(m,cpu,address,value,width))return;
-#endif
-        ++m->gx_cpu_gather_writes;m->gx_cpu_gather_bytes+=width;
-        if(m->gx_native_owner) {
-            ++m->gx_cpu_gather_rejected;
-            fprintf(stderr,"Native graphics owner %s rejected CPU gather write pc=%08x lr=%08x address=%08x width=%u\n",m->gx_native_owner,cpu->pc,cpu->lr,address,width);
-            cpu->halted=true;return;
-        }
-        u32 available;
-        if(m->gp.count+width>=32 && (!gcn_mem_resolve(cpu,m->pi.reg[GCN_PI_FIFO_WPTR>>2],&available) || available<32)) {
-            fprintf(stderr,"invalid GX gather address=%08x\n",m->pi.reg[GCN_PI_FIFO_WPTR>>2]);cpu->halted=true;return;
-        }
-        if(width==8) {gcn_gp_write(&m->gp,cpu,address,(u32)(value>>32),4);gcn_gp_write(&m->gp,cpu,address+4,(u32)value,4);}
-        else gcn_gp_write(&m->gp,cpu,address,(u32)value,width);
+        wii_machine_gather_write(m,cpu,address,value,width);
         return;
     }
     WII_MMIO_CASE(SI)
-    if (physical >= 0x0d006400u && physical + width <= 0x0d006400u + GCN_SI_SIZE &&
-        width == 4 && !(address & 3)) {
+    if (register_SI(physical,width)) {
         gcn_si_write(&m->si, cpu, GCN_SI_BASE + physical - 0x0d006400u, (u32)value, width);
         return;
     }
     WII_MMIO_CASE(DI)
-    if (physical >= 0x0d006000u && physical < 0x0d006028u && width == 4 && !(address & 3)) {
+    if (register_DI(physical,width)) {
         gcn_di_write(&m->di, cpu, GCN_DI_BASE + physical - 0x0d006000u, (u32)value, width);
         return;
     }
     WII_MMIO_CASE(EXI)
-    if (physical >= 0x0d006800u && physical + width <= 0x0d006800u + GCN_EXI_REGISTER_BYTES &&
-        width == 4 && !(address & 3)) {
+    if (register_EXI(physical,width)) {
         gcn_exi_write_clock(&m->exi, cpu, GCN_EXI_BASE + physical - 0x0d006800u,
                             (u32)value, width, GCN_RTC_WII_CORE_CLOCK_HZ);
         return;
     }
     WII_MMIO_CASE(AI)
-    if (physical >= 0x0d006c00u && physical < 0x0d006c10u && width == 4 && !(address & 3)) {
+    if (register_AI(physical,width)) {
         gcn_ai_write(&m->ai, cpu, GCN_AI_BASE + physical - 0x0d006c00u, (u32)value, width);
         return;
     }
@@ -232,14 +280,12 @@ static void write_mapped(CPUState* cpu,DeviceAccess* access) {
     if (physical >= 0x0c005000u && physical + width <= 0x0c005000u + GCN_DSP_SIZE &&
         wii_dsp_write(&m->dsp, physical - 0x0c005000u, width, value)) return;
     WII_MMIO_CASE(MI)
-    if (physical >= 0x0c004000u && physical + width <= 0x0c004000u + GCN_MI_SIZE &&
-        (width == 1 || width == 2 || width == 4) && !(address & (width - 1))) {
+    if (register_MI(physical,width)) {
         gcn_mi_write(&m->mi, cpu, physical | 0xc0000000u, (u32)value, width);
         return;
     }
     WII_MMIO_CASE(VI)
-    if (physical >= 0x0c002000u && physical + width <= 0x0c002000u + GCN_VI_SIZE &&
-        (width == 1 || width == 2 || width == 4) && !(address & (width - 1))) {
+    if (register_VI(physical,width)) {
         gcn_vi_write(&m->vi, cpu, physical | 0xc0000000u, (u32)value, width);
         return;
     }
@@ -261,8 +307,7 @@ static void write_mapped(CPUState* cpu,DeviceAccess* access) {
         return;
     }
     WII_MMIO_CASE(PI)
-    if (physical >= 0x0c003000u && physical < 0x0c003000u + GCN_PI_SIZE &&
-        width == 4 && !(address & 3)) {
+    if (register_PI(physical,width,true)) {
         gcn_pi_write(&m->pi, cpu, physical | 0xc0000000u, (u32)value, width);
         return;
     }
@@ -377,6 +422,29 @@ void wii_machine_init(WiiMachine* m, CPUState* cpu) {
     wii_machine_scheduler_init(m,cpu);
 }
 
+bool wii_machine_private_gather(const WiiMachine* m) {
+#if defined(WIILLR_MACHINE_POLICY) || !WIILLR_SCHED_DEADLINE
+    (void)m;
+    return false;
+#else
+    return !m->gx_native_owner && m->idle_memory_serial;
+#endif
+}
+
+static bool ingest_fifo(void* user,u32 address) {
+    WiiMachine* m=user;
+    u32 available;
+    const u8* data=gcn_mem_resolve(m->cpu,address,&available);
+    if(data && available>=GCN_CP_GATHER_PIPE_SIZE && m->gx_fifo &&
+       m->gx_fifo(m->gx_user,data,GCN_CP_GATHER_PIPE_SIZE))return true;
+    fprintf(stderr,"GX FIFO consumer unavailable/failed address=%08x\n",address);
+    return false;
+}
+
+bool wii_machine_consume_fifo(WiiMachine* m) {
+    return gcn_cp_consume_pending(&m->cp,m,ingest_fifo,NULL);
+}
+
 void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
 #if WIILLR_SCHED_DEADLINE
     if(!wii_machine_service_domains(m,cpu)) {
@@ -394,15 +462,7 @@ void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
     m->last_cycles = cpu->cycles;
     cpu->timebase += ticks;
     gcn_cost_enter(GCN_COST_FIFO);
-    while(m->cp.gp_read_enable && gcn_cp_fifo_rw_distance(&m->cp)>=32 && !gcn_cp_at_breakpoint(&m->cp)) {
-        u32 available;
-        const u32 address=gcn_cp_fifo_read_pointer(&m->cp);
-        const u8* data=gcn_mem_resolve(cpu,address,&available);
-        if(!data || available<32 || !m->gx_fifo || !m->gx_fifo(m->gx_user,data,32)) {
-            fprintf(stderr,"GX FIFO consumer unavailable/failed address=%08x\n",address);cpu->halted=true;break;
-        }
-        gcn_cp_gpu_consume_chunk(&m->cp);
-    }
+    if(!wii_machine_consume_fifo(m))cpu->halted=true;
     gcn_cost_enter(GCN_COST_TIME);
     ppc_decrementer_tick(cpu, ticks);
     const u32 audio_rate=(m->ai.control&GCN_AI_CR_AIDFR)?32000u:48000u;

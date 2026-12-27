@@ -91,6 +91,21 @@ def resolve(root: Path, inputs: Path | None, game: bool, definitions: list[str])
     # Keep development overrides explicit and visible; player builds must use
     # the declared sources, including providers supplied by offline bundles.
     development = overrides.get("WIILLR_DEVELOPMENT", "OFF").upper() in ("1", "ON", "TRUE", "YES")
+    # A development upgrade can exercise a new function emitter while
+    # retaining the original page provider and its generated ABI. Identify
+    # that checkout too. Released players use the pinned PowerPC source.
+    variable = "WIILLR_FUNCTION_SOURCE_DIR"
+    if game and variable in overrides:
+        path = Path(overrides[variable]).resolve()
+        if path != Path(result["powerpc-recomp-core"]["path"]):
+            if not development or not (path / ".git").exists():
+                raise ValueError("An independent function provider needs a development checkout")
+            revision = subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+            dirty = bool(subprocess.check_output(["git", "-C", str(path), "status", "--porcelain"], text=True).strip())
+            result["powerpc-functions"] = {
+                "variable": variable, "path": str(path), "revision": revision,
+                "selection": "development", "available": path.is_dir(), "dirty": dirty,
+                "source_archives": [], "license_files": [str(path / "LICENSE")]}
     for name, expected in specification["providers"].items():
         selected = result[name]
         if selected["available"] and selected["revision"] != expected["revision"]:

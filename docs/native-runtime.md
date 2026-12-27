@@ -304,7 +304,7 @@ NACK and speaker playback remains unsupported. Firmware uploads and unimplemente
 operations stop explicitly. Provenance and licenses are in
 `third_party/dolphin-bluetooth`.
 For bounded development input, `WIILLR_INPUT_SCRIPT` names sorted lines containing
-`guest-cycle button-mask-hex [present [pairing]]`; `WIILLR_SYNC_CYCLES` schedules
+`guest-cycle button-mask-hex [present [pairing [camera-x camera-y pointing]]]`; `WIILLR_SYNC_CYCLES` schedules
 one console Sync press. These feed device input without changing guest flags.
 `--interactive` opens a normal window with normal audio; automated runs remain
 hidden and silent. `--audio-output muted` exercises the real host device without
@@ -378,6 +378,25 @@ The separate `wiillr-native-discover` target permits counted interpreter misses
 for bring-up (`--ppc-mode mixed-discovery`). It cannot establish native acceptance.
 Repeat `--capture` during preparation to combine verified loader and later title
 code variants with matching title/profile identities.
+A disc product can declare its verified scheduler save call and context
+loader RFI using `WIILLR_DISC_THREAD_SAVE` and `WIILLR_DISC_THREAD_RFI`.
+With both bindings, the HLE deadline build derives a function catalog from
+the original DOL during compilation. The shared PowerPC generator checks the
+SDK instruction patterns. A partial declaration or wrong input fails at
+configuration. The development-only `WIILLR_FUNCTION_SOURCE_DIR` permits
+testing a provider upgrade against an existing verified page catalog.
+Player builds use one pinned PowerPC source.
+
+The shared GC/Wii execution owner keeps suspended callers and nested IRQ
+frames on cooperative fibers. The guest SDK still selects the next thread.
+A modified body or discarded return token cannot resume its old host stack.
+Unbound instructions retain the checked page and counted interpreter routes.
+The machine owns elapsed time and every hardware deadline. CPU work,
+read-only poll skips and checked-page time are separate observations.
+The paused fingerprint's `shared_functions` reports service, checked
+execution, actual same-stack landings and exits. DSP slots and updates
+distinguish a scheduled budget from work requested by the selected engine.
+
 The Wii Menu's Mods page includes an independent **Diagnostics and input
 recording** control, enabled by default. Its saved choice is separate from
 display and channel-library settings. Accepted Remote inputs, including their
@@ -405,6 +424,33 @@ MMIO and out-of-range requests. A pause preserves guest time and device state.
 `mouse mask x y pointing present pairing` uses image coordinates from 0 to 65535
 through the same aspect-aware camera mapping as the host mouse. `input` retains
 raw IR-camera coordinates for controller-level checks.
+
+For page attribution only, enable both GCN_COST_RING and WIILLR_PAGE_COST.
+The cost-pages command reports cumulative sampled entries, host nanoseconds,
+cycles, MMIO operations and retired native instructions per physical page.
+The top list ranks up to 128 sampled call sites since the previous query.
+Each entry gives the guest PC, link register, sample count, cycles and host
+nanoseconds. The bounded table reports dropped entries in missed. Treat the
+link register as a hint because it can change before a page transition.
+The host time includes synchronous services. Disable page sampling for
+timing comparisons because reading the host clock changes the measured cost.
+
+For a prepared battle or other scripted scenario in recomp-qa-panel, use
+the optimized development build and a fresh, seeded profile. Run the normal
+launcher through its hidden Play action. Set WIILLR_INPUT_SCRIPT to the
+recorded controller route and WIILLR_REVIEW_BUILD to the panel's JSON build
+identity. Bind the executable, renderer, input image, profile seed and route
+to that identity. Use a dedicated WIILLR_CONTROL_PORT for diagnostics.
+
+The panel supplies the review endpoint and the at_launch preparation object.
+Its unsigned integer fields are title (Wii title ID), until (guest cycles),
+field (expected VI field), and scanout (FNV-1a64 of the VI framebuffer from
+the paused fingerprint command, converted from hex). Preparation is silent.
+The runtime verifies the field, frame and button release before showing the
+window paused, switching to live input and restoring normal audio. A mismatch
+reports a failed scene. Resume uses the machine pause control. Restart
+relaunches the same candidate with the recorded setup. Refresh the route
+and fingerprint after changing the build or its inputs.
 
 `wiillr-starlet-discover` loads the original IOS4 ARM ELF at its kernel-entry
 boundary using the pinned ARM core. Its development bus covers big-endian

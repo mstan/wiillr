@@ -2,8 +2,9 @@
 /* Maintained DSP engine with shared ARAM and paced audio-DMA state machines.
  * PCM retirement is counted; the consumer may attach the shared host sink. */
 #include "wiillr/dsp.h"
+#include "gc_wii/dsp_clock.h"
 #include "cpu/native_code.h"
-#include "memory/memory.h"
+#include "memory/reservation.h"
 #include "debug/cost_ring.h"
 #include <stdlib.h>
 #include <stdio.h>
@@ -45,11 +46,7 @@ static bool prepare(void* user, u32 offset, u32 size, bool writing) {
 static bool written(void* user, u32 offset, u32 size) {
     WiiDsp* d = user;
     if (!prepare(user, offset, size, true)) return false;
-    if (d->cpu->reserve_valid) {
-        u32 reservation = gcn_reservation_key(d->cpu->reserve_addr) & ~31u;
-        if (size && offset < reservation + 32u && reservation < (u64)offset + size)
-            d->cpu->reserve_valid = false;
-    }
+    gcn_reservation_written(d->cpu,offset,size);
     gcn_native_code_invalidate(offset, size);
     return true;
 }
@@ -91,6 +88,22 @@ void wii_dsp_stop(WiiDsp* d) {
     free(d->aram);
     d->engine=NULL; d->aram=NULL;
 }
+static bool register_span(const WiiDsp* d,u32 offset,unsigned size) {
+    return d->engine && (size==2 || size==4) && !(offset&(size-1u)) && offset<=GCN_DSP_SIZE-size;
+}
+
+bool wii_dsp_native_register(const WiiDsp* d,u32 offset,unsigned width,bool writing) {
+    if(!register_span(d,offset,width))return false;
+    /* Mail/control and ARAM transfer can reject after entering the DSP.
+     * Keep the whole operation, including both halves, under its fault
+     * guard. The remaining registers have unconditional bus handlers. */
+    for(unsigned i=0;i<width;i+=2u) {
+        const u32 at=offset+i;
+        if(at<=6 || at==GCN_DSP_CSR || (writing && at==GCN_DSP_AR_CNT_LO))return false;
+    }
+    return true;
+}
+
 static bool read16(WiiDsp* d, u32 offset, u16* value) {
     if (offset <= 6) {
         const bool ok=gcn_dsp_engine_read_mail(d->engine,offset<4,(offset&2)!=0,value);
@@ -115,8 +128,7 @@ static bool read16(WiiDsp* d, u32 offset, u16* value) {
     return true;
 }
 bool wii_dsp_read(WiiDsp* d, u32 offset, u8 size, u64* value) {
-    if (!d->engine || (size != 2 && size != 4) || (offset & (size-1)) || offset+size > GCN_DSP_SIZE)
-        return false;
+    if(!register_span(d,offset,size))return false;
     const unsigned previous=gcn_cost_enter(GCN_COST_DSP);
     u16 high, low;
     bool ok=read16(d, offset, &high);
@@ -154,8 +166,7 @@ static bool write16(WiiDsp* d, u32 offset, u16 value) {
     return true;
 }
 bool wii_dsp_write(WiiDsp* d, u32 offset, u8 size, u64 value) {
-    if (!d->engine || (size != 2 && size != 4) || (offset & (size-1)) || offset+size > GCN_DSP_SIZE)
-        return false;
+    if(!register_span(d,offset,size))return false;
     /* HLE tasks can mix synchronously while receiving a mailbox write.  The
      * outer device tick alone therefore does not cover the DSP's host work. */
     const unsigned previous=gcn_cost_enter(GCN_COST_DSP);
@@ -172,7 +183,14 @@ bool wii_dsp_tick(WiiDsp* d, u32 cpu_cycles,u32 audio_period) {
         fprintf(stderr,"invalid audio DMA address=%08x\n",d->registers.aid_cur_addr);return false;
     }
     gcn_dsp_aram_advance(&d->registers,cpu_cycles);
-    u64 cycles=(u64)cpu_cycles+d->cycle_phase;
-    d->cycle_phase=(u32)(cycles%6);
-    return !d->engine || !cycles || cycles < 6 || gcn_dsp_engine_run(d->engine, (u32)(cycles/6));
+    d->cycle_phase+=cpu_cycles;
+    if(!d->engine){d->cycle_phase%=6u;return true;}
+    if(d->cycle_phase<6u)return true;
+    /* The authoritative latch includes mailbox reads that defer an IRQ,
+     * uploads, control writes and restored state. Never infer idleness
+     * from empty DMA or the absence of PCM. */
+    bool pending=gcn_dsp_engine_update_pending(d->engine);
+    ++d->engine_slots;
+    return gcn_dsp_flush_budget(d->engine,&d->cycle_phase,&pending,
+                                &d->cycle_budget,&d->engine_updates);
 }

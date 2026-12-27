@@ -21,7 +21,9 @@
 
 namespace {
 constexpr int Channels=2;
-constexpr uint32_t BatchFrames=512;
+// Keep at most 4 ms at the normal 32 kHz source rate. A field
+// boundary also publishes all accrued PCM before host pacing sleeps.
+constexpr uint32_t BatchFrames=128;
 // Below this fill an underrun means the bridge's concealment was exhausted.
 constexpr double DrainedMs=12.0;
 
@@ -30,6 +32,9 @@ std::atomic<uint32_t> gain{100};
 bool unpaced;
 std::array<int16_t,BatchFrames*Channels> batch;
 uint32_t batch_frames;
+#if WIILLR_HOST_AUDIO_SDL3
+uint64_t released_frames;
+#endif
 FILE* capture;
 uint64_t capture_limit;
 
@@ -39,17 +44,38 @@ recomp_audio* bridge;
 bool sdl_audio;
 uint64_t seen_underruns;
 rab_stats past{};
+// The stream lock owns these counters. Keep them separate from producer
+// stats so a paused observer can take a consistent bridge snapshot.
+struct {
+    uint64_t total,requested,queued,priming;
+    double prime_ms;
+    bool primed;
+} delivery{};
+unsigned holds;
 
-void SDLCALL pull(void*,SDL_AudioStream* output,int additional,int) {
+void SDLCALL pull(void*,SDL_AudioStream* output,int additional,int total) {
     // SDL holds the stream lock around this callback.
     std::array<int16_t,1024*Channels> block;
     const uint32_t level=gain.load(std::memory_order_relaxed);
-    for(int frames=additional/int(sizeof(int16_t)*Channels);frames>0;) {
+    if(total>0)delivery.total+=uint32_t(total)/uint32_t(sizeof(int16_t)*Channels);
+    const int request=additional/int(sizeof(int16_t)*Channels);
+    if(request<=0)return;
+    delivery.requested+=uint32_t(request);
+    for(int frames=request;frames>0;) {
         const int count=std::min(frames,int(block.size()/Channels));
         recomp_audio_pull(bridge,block.data(),count);
+        if(!delivery.primed) {
+            // The bounded profile latches at the beginning of a pull.
+            // last_fill_ms is that exact sample, before consumption. A
+            // later dip does not mean silence unless the bridge resets.
+            rab_stats now{};recomp_audio_stats(bridge,&now);
+            delivery.primed=now.last_fill_ms>=delivery.prime_ms;
+            if(!delivery.primed)delivery.priming+=uint32_t(count);
+        }
         if(level<100)
             for(int i=0;i<count*Channels;++i)block[i]=int16_t(int32_t(block[i])*int32_t(level)/100);
         if(!SDL_PutAudioStreamData(output,block.data(),count*int(sizeof(int16_t))*Channels))return;
+        delivery.queued+=uint32_t(count);
         frames-=count;
     }
 }
@@ -59,7 +85,7 @@ void accumulate_and_reset() {
     past.pushed_frames+=now.pushed_frames;past.pulled_frames+=now.pulled_frames;
     past.underrun_events+=now.underrun_events;past.overflow_drops+=now.overflow_drops;
     past.stretch_events+=now.stretch_events;past.stretch_frames+=now.stretch_frames;
-    recomp_audio_reset(bridge);seen_underruns=0;
+    recomp_audio_reset(bridge);seen_underruns=0;delivery.primed=false;
 }
 
 void observe_locked(WiiAudioStats* out) {
@@ -71,6 +97,10 @@ void observe_locked(WiiAudioStats* out) {
     out->stretch_events=past.stretch_events+now.stretch_events;
     out->stretch_frames=past.stretch_frames+now.stretch_frames;
     out->fill_ms=recomp_audio_fill_ms(bridge);
+    out->total_frames=delivery.total;
+    out->requested_frames=delivery.requested;
+    out->queued_frames=delivery.queued;
+    out->priming_frames=delivery.priming;
 }
 
 bool open_device(uint32_t source_rate) {
@@ -90,6 +120,7 @@ bool open_device(uint32_t source_rate) {
     // looping the last audio.
     config.delivery_profile=RECOMP_AUDIO_GBA;config.channels=Channels;
     config.source_rate=source_rate;config.host_rate=preferred.freq;
+    released_frames=0;holds=0;delivery={};delivery.prime_ms=std::max(config.preroll_ms,config.target_ms);
     bridge=recomp_audio_create(&config);
     if(!bridge) {
         std::fprintf(stderr,"wii audio: the shared audio bridge refused %u Hz -> %d Hz\n",source_rate,preferred.freq);
@@ -114,7 +145,7 @@ void close_device() {
         recomp_audio_destroy(bridge);bridge=nullptr;
     }
     if(sdl_audio){SDL_QuitSubSystem(SDL_INIT_AUDIO);sdl_audio=false;}
-    past={};seen_underruns=0;
+    holds=0;past={};seen_underruns=0;
 }
 
 void deliver(const int16_t* samples,uint32_t frames) {
@@ -265,12 +296,48 @@ extern "C" void wii_audio_submit_be_s16(void*,const uint8_t* samples,uint32_t by
     }
 }
 
+extern "C" double wii_audio_release_field(void) {
+#if WIILLR_HOST_AUDIO_SDL3
+    if(!stream || !bridge || holds || unpaced || stats.emulated_frames==released_frames)return 0;
+    released_frames=stats.emulated_frames;
+    if(batch_frames)flush_batch();
+    SDL_LockAudioStream(stream);
+    const double shortfall=delivery.primed ? delivery.prime_ms-recomp_audio_fill_ms(bridge) : 0.;
+    SDL_UnlockAudioStream(stream);
+    return std::max(0.,shortfall);
+#else
+    return 0;
+#endif
+}
+
 extern "C" void wii_audio_get_stats(WiiAudioStats* out) {
     if(!out)return;
     *out=stats;
 #if WIILLR_HOST_AUDIO_SDL3
     if(stream && bridge){SDL_LockAudioStream(stream);observe_locked(out);SDL_UnlockAudioStream(stream);}
 #endif
+}
+
+extern "C" bool wii_audio_hold(WiiAudioHold owner,bool active) {
+    if(owner!=WII_AUDIO_HOLD_SIMULATION && owner!=WII_AUDIO_HOLD_SETTINGS)return false;
+#if WIILLR_HOST_AUDIO_SDL3
+    if(!stream)return true;
+    const unsigned next=active ? holds|unsigned(owner) : holds&~unsigned(owner);
+    // Same pause contract as recomp_audio_aurora_pause. Do not take the
+    // stream lock around a device operation. Keep the resampler, pending
+    // producer tail, queued PCM and saved gain intact until the last owner
+    // resumes. A session restart destroys the stream instead.
+    if(bool(next)!=bool(holds) &&
+       !(next ? SDL_PauseAudioStreamDevice(stream) : SDL_ResumeAudioStreamDevice(stream))) {
+        std::fprintf(stderr,"wii audio: device %s failed: %s\n",next?"pause":"resume",SDL_GetError());
+        return false;
+    }
+    if(next && !holds && batch_frames)flush_batch();
+    holds=next;
+#else
+    (void)active;
+#endif
+    return true;
 }
 
 extern "C" bool wii_audio_set_volume(uint32_t percent) {

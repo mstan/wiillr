@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <diagnostics_server.h>
+#if WIILLR_PANEL
+#include <recomp_diagnostics/review_server.h>
+#endif
 extern "C" {
 #include "wiillr/control.h"
 #include "wiillr/host_session.h"
@@ -10,6 +13,7 @@ extern "C" {
 #include "cpu/interpreter.h"
 #include "cpu/aot_module.h"
 #include "wiillr/audio_host.h"
+#include "vi/yuy2.h"
 #include "debug/cost_ring.h"
 }
 #include <bit>
@@ -31,15 +35,27 @@ extern "C" {
 }
 #endif
 
+#if WIILLR_PAGE_COST
+std::string wii_native_page_cost();
+#endif
 struct WiiControl {
   CPUState* cpu;WiiMachine* machine;WiiGx* gx;WiiBluetoothInput* input;bool* input_pending;
   WiiBluetoothInput remote_inputs[3]{};
   const GcnOverlayModule* native_module;
   DiagServer* server=nullptr;
   u64 last_poll=0,stop_at=0;bool paused=false,quit=false;
-  ~WiiControl(){diag_server_destroy(server);}
+#if WIILLR_PANEL
+#include "control_review.inc"
+#endif
+  ~WiiControl(){
+#if WIILLR_PANEL
+    recomp_review_destroy(review);
+#endif
+    if(server)diag_server_destroy(server);
+  }
   static void dispatch(void* user,DiagServer* server,const char* line) {
     auto* control=static_cast<WiiControl*>(user);
+    if(control->machine->observe_cpu)control->machine->observe_cpu(control->cpu);
     try {
       const auto response=control->command(line);
       if(!diag_server_reply(server,response.c_str()))throw std::runtime_error("control reply failed");
@@ -92,12 +108,102 @@ struct WiiControl {
       throw std::runtime_error("invalid frame range");
     return {bytes,width,height,stride,size_t(size)};
   }
+  // Native 1x has no custom presentation texture. Reuse the same drained
+  // VI source and YUY2 conversion as frame diagnostics for that case only.
+  // An advertised enhanced frame must read successfully in its own right.
+  bool capture_display(u32& width,u32& height,std::vector<u8>& rgba,u32 max_pixels) {
+    const auto* api=gx->presentation;
+    if(!api || !api->read_rgba)throw std::runtime_error("presentation unavailable");
+    if(api->read_rgba(nullptr,0,&width,&height)) {
+      if(!width || !height || u64(width)*height>max_pixels)
+        throw std::runtime_error("invalid presentation dimensions");
+      rgba.resize(size_t(width)*height*4);
+      if(!api->read_rgba(rgba.data(),u32(rgba.size()),&width,&height))
+        throw std::runtime_error("presentation read failed");
+      return true;
+    }
+    u32 rw=0,rh=0;
+    if(!gx->resolution || !gx->resolution->raster_size(&rw,&rh) || rw!=640 || rh!=528)
+      throw std::runtime_error("no presented frame");
+    const auto frame=scanout();
+    width=frame.width;height=frame.height;
+    if((width&1) || u64(width)*height>max_pixels)throw std::runtime_error("invalid VI dimensions");
+    rgba.resize(size_t(width)*height*4);
+    for(u32 y=0;y<height;++y) {
+      const auto* row=frame.bytes+size_t(y)*frame.stride;
+      for(u32 x=0;x<width;x+=2) {
+        auto* pair=rgba.data()+(size_t(y)*width+x)*4;
+        gcn_yuy2_pair_to_rgb(row+x*2,pair,pair+4);
+        pair[3]=pair[7]=255;
+      }
+    }
+    return false;
+  }
   u32 efb_pixel(u64 x,u64 y) {
     u32 argb=0;
     if(!paused || x>=640 || y>=528 || !gx->api || !gx->api->peek ||
        !gx->api->peek(0,u16(x),u16(y),&argb))throw std::runtime_error("paused EFB pixel unavailable");
     return argb;
   }
+  // Snapshot before releasing the device on resume and after holding it
+  // on pause. Exclude fingerprint drains, RAM hashes and review time.
+  WiiAudioStats audio_start{},audio_end{};
+  u64 audio_from=0,audio_to=0;
+  bool audio_active=false;
+  std::chrono::steady_clock::time_point audio_begin;
+  u64 elapsed_ns=0,sleep_ns=0,lost_ns=0;
+  bool set_paused(bool value) {
+    if(!wii_audio_hold(WII_AUDIO_HOLD_SIMULATION,value)) {
+      cpu->halted=true;
+      return false;
+    }
+    if(value)stop_interval();
+    else if(paused)wii_pacing_reset(&machine->pacing);
+    paused=value;
+    return true;
+  }
+  void start_interval() {
+    wii_audio_get_stats(&audio_start);
+    sleep_ns=wii_pacing_sleep_ns();lost_ns=wii_pacing_lost_ns();
+    audio_begin=std::chrono::steady_clock::now();
+    audio_from=cpu->cycles;audio_to=0;audio_active=true;
+  }
+  void stop_interval() {
+    if(!audio_active)return;
+    elapsed_ns=u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now()-audio_begin).count());
+    sleep_ns=wii_pacing_sleep_ns()-sleep_ns;lost_ns=wii_pacing_lost_ns()-lost_ns;
+    wii_audio_get_stats(&audio_end);
+    audio_to=cpu->cycles;audio_active=false;
+  }
+  void audio_interval(std::ostream& out) const {
+    if(audio_to!=cpu->cycles || audio_to<=audio_from)return;
+    const auto& a=audio_start;
+    const auto& b=audio_end;
+    const u64 pulled=b.pulled_frames-a.pulled_frames;
+    const u64 priming=b.priming_frames-a.priming_frames;
+    const u64 loop=b.stretch_frames-a.stretch_frames;
+    const u64 dry=b.underrun_events-a.underrun_events;
+    out << ",\"audio_interval\":{\"from\":" << audio_from << ",\"to\":" << audio_to
+        << ",\"elapsed_ns\":" << elapsed_ns << ",\"pacing_ns\":" << sleep_ns
+        << ",\"lost_ns\":" << lost_ns << ",\"period_ns\":" << u64(machine->pacing.period_seconds*1e9)
+        << ",\"source_rate\":" << b.sample_rate << ",\"device_rate\":" << b.device_rate
+        << ",\"source\":" << b.emulated_frames-a.emulated_frames
+        << ",\"pushed\":" << b.pushed_frames-a.pushed_frames
+        << ",\"dropped\":" << b.overflow_drops-a.overflow_drops
+        << ",\"sdl_total\":" << b.total_frames-a.total_frames
+        << ",\"requested\":" << b.requested_frames-a.requested_frames
+        << ",\"queued\":" << b.queued_frames-a.queued_frames
+        << ",\"pulled\":" << pulled << ",\"priming\":" << priming
+        << ",\"concealed\":" << loop << ",\"dry\":" << dry
+        << ",\"live\":";
+    if(priming+loop+dry<=pulled)out << pulled-priming-loop-dry;
+    else out << "null";
+    out << ",\"stalls\":" << b.stretch_events-a.stretch_events
+        << ",\"resets\":" << b.recoveries-a.recoveries
+        << ",\"initial_ms\":" << a.fill_ms << ",\"final_ms\":" << b.fill_ms << "}";
+  }
+
   std::string fingerprint() {
     if(!paused)throw std::runtime_error("pause before fingerprinting");
     if(gx->api && !gx->api->drain())throw std::runtime_error("GX drain failed");
@@ -149,11 +255,22 @@ struct WiiControl {
         << ",\"hid2\":" << cpu->hid2 << ",\"dmau\":" << cpu->spr[922] << ",\"dmal\":" << cpu->spr[923]
         << ",\"dsp_provider\":" << dsp.provider << ",\"dsp_pc\":" << dsp.pc << ",\"dsp_control\":" << dsp.control
         << ",\"dsp_csr\":" << machine->dsp.registers.csr
+        << ",\"dsp_slots\":" << machine->dsp.engine_slots
+        << ",\"dsp_updates\":" << machine->dsp.engine_updates
+        << ",\"dsp_budget\":" << machine->dsp.cycle_budget
         << ",\"dsp_cpu_mail_high\":" << (machine->dsp.engine?gcn_dsp_engine_peek_mail_high(machine->dsp.engine,true):0)
         << ",\"dsp_mail_high\":" << (machine->dsp.engine?gcn_dsp_engine_peek_mail_high(machine->dsp.engine,false):0)
         << ",\"audio_dma_frames\":" << machine->dsp.audio_frames
         << ",\"audio_dma_nonzero_bytes\":" << machine->dsp.audio_nonzero_bytes
+        << ",\"audio_underruns\":" << audio.underrun_events
+        << ",\"audio_pulled\":" << audio.pulled_frames
+        << ",\"gx_readback_ns\":" << graphics.readback_ns
+        << ",\"gx_owned_capture_ns\":" << graphics.owned_copy_capture_ns
+        << ",\"gx_copy_wait_ns\":" << graphics.copy_wait_ns
+        << ",\"gx_resident_hits\":" << graphics.resident_texture_hits
+        << ",\"gx_materializations\":" << graphics.resident_materializations
         << ",\"gx_fifo_bytes\":" << graphics.fifo_bytes
+        << ",\"gx_live_polls\":" << wii_gx_live_polls(gx)
         << ",\"gx_draws\":" << graphics.draws
         << ",\"gx_display_copies\":" << graphics.display_copies
 #ifdef GC_WII_NATIVE_INTERPOLATION_ABI
@@ -172,6 +289,12 @@ struct WiiControl {
         << ",\"ARM_undefined_entries\":" << arm.undefined_entries
         << ",\"ARM_stopped\":" << (arm.stopped?"true":"false");
 #endif
+    audio_interval(out);
+    if(machine->execution_sample) {
+      char buffer[1200];
+      const int bytes=machine->execution_sample(buffer,sizeof buffer);
+      if(bytes>0 && size_t(bytes)<sizeof buffer)out << "," << buffer;
+    }
     if(native_module) {
       out << ",\"native_dispatches\":" << native_module->dispatches
           << ",\"content_hashes\":" << native_module->hashes
@@ -232,7 +355,10 @@ struct WiiControl {
         ",\"ppc_misses\":"+std::to_string(gcn_interpreter_unique_miss_count())+",\"dsp_native\":"+std::to_string(dsp.native_instructions)+
         ",\"dsp_interpreter\":"+std::to_string(dsp.interpreter_instructions)+",\"dsp_misses\":"+std::to_string(dsp.misses)+"}";
     }
-    if(args[0]=="pause" && args.size()==1){paused=true;stop_at=0;return "{\"ok\":true}";}
+    if(args[0]=="pause" && args.size()==1) {
+      if(!set_paused(true))throw std::runtime_error("audio pause failed");
+      stop_at=0;return "{\"ok\":true}";
+    }
     if(args[0]=="review" && args.size()==3) {
       const auto volume=number(args[2],10);
       if(!paused || (args[1]!="show" && args[1]!="hide") || volume>100 ||
@@ -251,6 +377,17 @@ struct WiiControl {
           << ",\"poll_period\":" << (WIILLR_SCHED_DEADLINE?WII_MACHINE_POLL_PERIOD:64)
           << ",\"max_event_lateness\":" << machine->domain_max_lateness
           << ",\"failed\":" << (domains.failed?"true":"false")
+          << ",\"pacing_sleep_ns\":" << wii_pacing_sleep_ns();
+      u64 frame=0,staging=0,layers=0;
+      if(gx && wii_gx_output_totals(gx,&frame,&staging,&layers))
+        out << ",\"frame_slot_ns\":" << frame << ",\"staging_slot_ns\":" << staging
+            << ",\"direct_layers\":" << layers;
+      out << ",\"typed_writes\":" << machine->gx_typed_writes
+          << ",\"typed_bursts\":" << machine->gx_typed_bursts
+          << ",\"empty_gpu\":" << machine->gx_empty_services
+          << ",\"clock_advances\":" << machine->clock_advances
+          << ",\"clock_cursor\":" << machine->last_cycles
+          << ",\"clock_phase\":" << machine->tb_phase
           << ",\"credits\":" << domains.credits << ",\"observations\":" << domains.observations
           << ",\"services\":[";
       for(unsigned i=0;i<GCN_DOMAIN_COUNT;++i)out << (i?",":"") << domains.services[i];
@@ -258,6 +395,9 @@ struct WiiControl {
       for(unsigned i=0;i<GCN_DOMAIN_COUNT;++i)out << (i?",":"") << machine->domain_max_interval[i];
       out << "]}";return out.str();
     }
+#if WIILLR_PAGE_COST
+    if(args[0]=="cost-pages" && args.size()==1)return wii_native_page_cost();
+#endif
     if(args[0]=="cost" && args.size()<=2) {
       const auto limit=args.size()==2?number(args[1],10):120;
       if(!limit || limit>GCN_COST_RING_CAPACITY)throw std::runtime_error("invalid field limit");
@@ -285,15 +425,16 @@ struct WiiControl {
       if(target<=cpu->cycles || target-cpu->cycles>50000000000ull)
         throw std::runtime_error("invalid cycle target");
       stop_at=target;
-      if(paused)wii_pacing_reset(&machine->pacing);
-      paused=false;
+      start_interval();
+      if(!set_paused(false))throw std::runtime_error("audio resume failed");
       return "{\"ok\":true}";
     }
     if(args[0]=="run" && args.size()<=2) {
       const auto budget=args.size()==2?number(args[1],10):0;
       if(budget>50000000000ull || budget>UINT64_MAX-cpu->cycles)throw std::runtime_error("invalid cycle budget");
-      if(paused)wii_pacing_reset(&machine->pacing);
-      stop_at=budget?cpu->cycles+budget:0;paused=false;return "{\"ok\":true}";
+      start_interval();
+      if(!set_paused(false))throw std::runtime_error("audio resume failed");
+      stop_at=budget?cpu->cycles+budget:0;return "{\"ok\":true}";
     }
     if(args[0]=="quit" && args.size()==1){quit=true;paused=false;return "{\"ok\":true}";}
     if(args[0]=="sync" && args.size()==1) {
@@ -361,17 +502,33 @@ struct WiiControl {
     }
     if(args[0]=="display" && args.size()==1) {
       u32 width=0,height=0;
-      if(!paused || !gx->presentation || !gx->presentation->read_rgba(nullptr,0,&width,&height) ||
-         !width || !height || u64(width)*height*4>16777216)throw std::runtime_error("presentation unavailable");
-      std::vector<u8> rgba(size_t(width)*height*4);
-      if(!gx->presentation->read_rgba(rgba.data(),u32(rgba.size()),&width,&height))throw std::runtime_error("presentation read failed");
-      return "{\"ok\":true,\"format\":\"rgba8\",\"width\":"+std::to_string(width)+",\"height\":"+std::to_string(height)+
+      if(!paused)throw std::runtime_error("pause before reading the display");
+      std::vector<u8> rgba;
+      const bool enhanced=capture_display(width,height,rgba,4194304);
+      return std::string("{\"ok\":true,\"format\":\"rgba8\",\"source\":\"")+
+        (enhanced?"presentation":"vi-scanout")+"\",\"width\":"+std::to_string(width)+",\"height\":"+std::to_string(height)+
         ",\"stride\":"+std::to_string(width*4)+",\"data\":\""+hex(rgba.data(),rgba.size())+"\"}";
     }
     throw std::runtime_error("unknown command or arguments");
   }
+  // Guest deadlines and scripted input are checked at their original
+  // cadence outside the transport. Don't issue thousands of empty kernel
+  // socket reads between operator interactions. Poll the live endpoint
+  // every millisecond like the paused loop. Always service a stop, quit,
+  // single step or an outstanding response immediately.
+  std::chrono::steady_clock::time_point next_transport{};
   void pump() {
-    if(!diag_server_poll(server))throw std::runtime_error("control transport failed");
+    if(!paused && !quit && !diag_server_pending_output(server)) {
+      const auto now=std::chrono::steady_clock::now();
+      if(now<next_transport)return;
+      next_transport=now+std::chrono::milliseconds(1);
+    } else {
+      next_transport={};
+    }
+#if WIILLR_PANEL
+    if(review)poll_review();
+#endif
+    if(server && !diag_server_poll(server))throw std::runtime_error("control transport failed");
   }
 };
 extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx* gx,WiiBluetoothInput* input,bool* pending,
@@ -380,19 +537,27 @@ extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx
   (void)cpu;(void)machine;(void)gx;(void)input;(void)pending;(void)native_module;
   return nullptr;
 #else
-  const char* text=std::getenv("WIILLR_CONTROL_PORT");if(!text)return nullptr;
+  const char* text=std::getenv("WIILLR_CONTROL_PORT");
+  if(!text && !std::getenv("RECOMP_REVIEW_ENDPOINT_FILE"))return nullptr;
   auto control=std::make_unique<WiiControl>();
   try {
-    const auto port=WiiControl::number(text,10);if(!port || port>65535)throw std::runtime_error("port");
-    control->server=diag_server_create(u16(port));
-    if(!control->server || !diag_server_protocol(control->server,1024,64u*1024u*1024u,nullptr,nullptr) ||
-       !diag_server_raw_handler(control->server,WiiControl::dispatch,control.get()))
-      throw std::runtime_error("listen");
+    if(text) {
+      const auto port=WiiControl::number(text,10);if(!port || port>65535)throw std::runtime_error("port");
+      control->server=diag_server_create(u16(port));
+      if(!control->server || !diag_server_protocol(control->server,1024,64u*1024u*1024u,nullptr,nullptr) ||
+         !diag_server_raw_handler(control->server,WiiControl::dispatch,control.get()))
+        throw std::runtime_error("listen");
+      std::fprintf(stderr,"wiillr loopback control port=%u\n",unsigned(port));
+    }
     control->cpu=cpu;control->machine=machine;control->gx=gx;control->input=input;control->input_pending=pending;
     control->native_module=native_module;
-    control->paused=std::getenv("WIILLR_CONTROL_PAUSED") && std::string(std::getenv("WIILLR_CONTROL_PAUSED"))=="1";
+    if(std::getenv("WIILLR_CONTROL_PAUSED") && std::string(std::getenv("WIILLR_CONTROL_PAUSED"))=="1" &&
+       !control->set_paused(true))return nullptr;
     for(auto& source:control->remote_inputs){source=*input;source.buttons=0;source.present=false;}
-    std::fprintf(stderr,"wiillr loopback control port=%u\n",unsigned(port));return control.release();
+#if WIILLR_PANEL
+    if(std::getenv("RECOMP_REVIEW_ENDPOINT_FILE"))control->start_review();
+#endif
+    return control.release();
   }catch(const std::exception& e){std::fprintf(stderr,"wiillr control: %s\n",e.what());return nullptr;}
 #endif
 }
@@ -410,13 +575,20 @@ static void paused_host_events(WiiControl* control) {
     if(status.quit){control->gx->quit=true;control->quit=true;control->paused=false;}
   }
 }
+static constexpr u64 control_poll_period=65536u;
+extern "C" u64 wii_control_next_poll(const WiiControl* control) {
+  return control ? control->last_poll+control_poll_period : UINT64_MAX;
+}
 extern "C" bool wii_control_poll(WiiControl* control) {
   if(!control)return true;
-  if(control->stop_at && control->cpu->cycles>=control->stop_at){control->paused=true;control->stop_at=0;}
-  if(!control->paused && !control->quit && control->cpu->cycles-control->last_poll<65536)return true;
+  if(control->stop_at && control->cpu->cycles>=control->stop_at){
+    if(!control->set_paused(true))return false;
+    control->stop_at=0;
+  }
+  if(!control->paused && !control->quit && control->cpu->cycles-control->last_poll<control_poll_period)return true;
   control->last_poll=control->cpu->cycles;
   try{control->pump();}catch(...){control->cpu->halted=true;return true;}
-  if(control->quit && diag_server_pending_output(control->server))return false;
+  if(control->quit && control->server && diag_server_pending_output(control->server))return false;
   if(control->paused){paused_host_events(control);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
   return !control->paused;
 }

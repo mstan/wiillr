@@ -21,7 +21,13 @@ def load(path: Path | None, product: str) -> dict:
     if (not value.get("name") or not value["name"].rstrip(" .") or
             value["name"] in (".", "..") or any(c in value["name"] for c in '/\\\r\n\0<>:"|?*')):
         raise ValueError("Invalid consumer name")
-    for key in ("cmake", "readme", *(("cover",) if value.get("cover") else ())):
+    keys = ["cmake", "readme"]
+    if value.get("cover"):
+        keys.append("cover")
+    if "pipeline_manifest" in value:
+        pipeline_target(value)
+        keys.append("pipeline_manifest")
+    for key in keys:
         relative = Path(value[key])
         resolved = (path.parent / relative).resolve(strict=True)
         if relative.is_absolute() or ".." in relative.parts or not resolved.is_relative_to(path.parent):
@@ -32,3 +38,14 @@ def load(path: Path | None, product: str) -> dict:
         value["source_revision"] = subprocess.check_output(
             ["git", "-C", str(path.parent), "rev-parse", "HEAD"], text=True).strip()
     return value
+
+
+def pipeline_target(product: dict) -> dict:
+    """Identify the original disc for portable preparation data only."""
+    disc = product.get("original", {}).get("disc", {})
+    if (product["package"].get("Import") != "disc" or
+            not re.fullmatch("[A-Z0-9]{6}", disc.get("id", "")) or
+            type(disc.get("revision")) is not int or not 0 <= disc["revision"] <= 255 or
+            not re.fullmatch("[0-9a-f]{64}", product["original"].get("disc_sha256", ""))):
+        raise ValueError("Pipeline recipes require the original disc ID, revision and SHA-256")
+    return {"disc_id": disc["id"], "revision": disc["revision"], "disc_sha256": product["original"]["disc_sha256"]}

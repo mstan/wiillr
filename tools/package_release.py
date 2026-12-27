@@ -29,7 +29,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from product import load as load_product
+from product import load as load_product, pipeline_target
 import maintainer_tools
 import release_policy
 from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
@@ -236,6 +236,17 @@ def main(argv=None):
             project_payloads = {exe.relative_to(stage).as_posix(), gx.relative_to(stage).as_posix()}
             program_roles = {exe.relative_to(stage).as_posix(): "native", gx.relative_to(stage).as_posix(): "gx"}
             assets = path(products.get("assets", "bin/assets")); copy_tree(assets, resources / "assets")
+            recipes = products.get("pipeline_cache")
+            require(("pipeline_manifest" in product) == (recipes is not None),
+                    "Recipe declaration changed since build")
+            if recipes is not None:
+                seed = build / "bin" / "initial_pipeline_cache.db"
+                require(recipes["target"] == pipeline_target(product)
+                        and recipes["manifest_sha256"] == sha(Path(product["pipeline_manifest"]))
+                        and recipes["renderer_sha256"] == sha(gx)
+                        and not seed.is_symlink() and seed.is_file() and recipes["sha256"] == sha(seed),
+                        "Prepared pipeline cache does not match the title and renderer")
+                copy_file(seed, resources / seed.name)
             payload = dict(product["package"])
             require(set(payload)-{"DisableHomeMenu"} in ({"Nand", "Boot", "Uid", "Gid", "Ios"}, {"Import", "Boot", "Uid", "Gid", "Ios"}), "Invalid consumer package fields")
             menu = "Nand" in payload and str(payload["Boot"]).startswith("title/00000001/00000002/")

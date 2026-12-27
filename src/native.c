@@ -26,23 +26,27 @@ static u8 bound_known[GCN_OVERLAY_INDEX_SLOTS];
 enum {HOOK_OWNER=16}; /* Low four bits belong to the product policy. */
 static u8 hook_pages[GC_MAIN_RAM_SIZE/4096u];
 static bool bindings_ready;
+#if WIILLR_PAGE_COST
+static unsigned sample_depth;
+#endif
 #if WIILLR_NATIVE_CHAIN
 static DrNativeChain chain;
 static unsigned call_depth;
 static u32 chain_stop;
 static u64 chained_dispatches,last_chained;
 static u64 root_chain_before;
+#if GCN_COST_RING_ENABLED
 static bool chain_boundary(const CPUState* cpu,void* user) {
     (void)user;
-#if GCN_COST_RING_ENABLED
+#if WIILLR_PAGE_COST
+    if(gcn_cost_sampling)wii_native_page_boundary(cpu,true);
+#endif
     const u8* thread=cpu->ram+0xe4;
     gcn_cost_thread_boundary(cpu->cycles,((u32)thread[0]<<24)|((u32)thread[1]<<16)|
         ((u32)thread[2]<<8)|thread[3]);
-#else
-    (void)cpu;
-#endif
     return true;
 }
+#endif
 #endif
 static int binding_slot(u32 address,u32* page) {
     const u32 physical=address&0x1fffffffu;
@@ -72,6 +76,9 @@ static void install_hook_pages(void) {
     }
 #endif
 }
+#if WIILLR_FUNCTIONS
+#include "native_execution.inc"
+#endif
 const GcnOverlayModule* wii_native_module(void){return &module;}
 bool gcn_overlay_call(CPUState* cpu,u32 address){
 #if GCN_COST_RING_ENABLED
@@ -102,6 +109,9 @@ void gcn_overlay_icbi(u32 address,u32 size){
             bound_known[slot]=0;bound[slot]=NULL;
         }
     }
+#if WIILLR_FUNCTIONS
+    function_invalidate(address,size);
+#endif
     product_invalidate(address,size);
     gcn_overlay_module_invalidate(&module,address,size);
 }
@@ -124,6 +134,10 @@ bool wii_native_call(CPUState* cpu,u32 address){
     WiiMachine* machine=cpu->external_user_data;
     const bool was_interpreted=machine && machine->executing_interpreted;
     if(machine)machine->executing_interpreted=false;
+#if WIILLR_PAGE_COST
+    const bool sample=sample_depth++==0 && gcn_cost_sampling && !was_interpreted;
+    if(sample)wii_native_page_boundary(cpu,true);
+#endif
 #if WIILLR_NATIVE_CHAIN
     const bool root=call_depth++==0,previous=chain.admitted;
     const u64 before=chained_dispatches;
@@ -138,10 +152,18 @@ bool wii_native_call(CPUState* cpu,u32 address){
 #else
     const bool result=gcn_overlay_call(cpu,address);
 #endif
+#if WIILLR_PAGE_COST
+    --sample_depth;
+    if(sample)wii_native_page_boundary(cpu,false);
+#endif
     if(machine)machine->executing_interpreted=was_interpreted;
     return result;
 }
 void wii_native_fault_unwind(void) {
+#if WIILLR_PAGE_COST
+    sample_depth=0;
+    wii_native_page_boundary(NULL,false);
+#endif
     ++module.dispatches; /* The root invocation executed, including its fault. */
 #if WIILLR_NATIVE_CHAIN
     chained_dispatches+=chain.depth; /* Entered pages whose return was unwound. */
@@ -153,6 +175,9 @@ static int candidate(CPUState* cpu,u32 address){return wii_native_call(cpu,addre
 void wii_native_install(void){
 #if WIILLR_NATIVE_CHAIN
     if(call_depth || !dr_native_chain_bind(NULL))return; /* Installation is quiescent only. */
+#endif
+#if WIILLR_FUNCTIONS
+    function_dispose();
 #endif
     bindings_ready=false;
     memset(bound,0,sizeof bound);memset(bound_known,0,sizeof bound_known);
@@ -171,11 +196,17 @@ void wii_native_install(void){
     call_depth=0;last_chained=0;
     chain=(DrNativeChain){.entries=bound,.entry_count=GCN_OVERLAY_INDEX_SLOTS,
         .excluded_pages=hook_pages,.stop_pc=chain_stop,.dispatches=&chained_dispatches,
-        .before=chain_boundary};
+#if GCN_COST_RING_ENABLED
+        .before=chain_boundary,
+#endif
+    };
     if(!dr_native_chain_bind(&chain))bindings_ready=false;
 #endif
 }
 void wii_native_summary(void){
+#if WIILLR_FUNCTIONS
+    function_summary();
+#endif
     u32 observed=0;
     for(u32 page=0;page<GCN_NATIVE_RAM_LIMIT/4096u;++page)
         if(gcn_native_store_pages[page]&GCN_NATIVE_STORE_OBSERVED)++observed;

@@ -4,7 +4,7 @@
 #include <wiillr/gx.h>
 #include <gcnllr/native_frame.h>
 #include <gcnllr/native_output.h>
-/* Build-selected guarded MEM1 output. Unsupported hosts retain eager output.
+/* Build-selected guarded MEM1 and MEM2 output. Unsupported hosts retain eager output.
  * All publication/materialization/release occurs on this machine thread. */
 bool wii_gx_output_open(WiiGx*);
 bool wii_gx_output_close(WiiGx*);
@@ -18,6 +18,9 @@ int wii_gx_output_complete(WiiGx*,const GcWiiNativeFrameApi*);
 /* Isolate host-guarded output allocations from unrelated guest heap data.
  * Eager output retains the guest's original 32-byte alignment. */
 u32 wii_gx_output_allocation_alignment(const WiiGx*);
+/* For verified MEMAllocFromExpHeapEx surface callers. Leaves both arguments
+ * untouched on unguarded hosts or when no suitable free extent is visible. */
+bool wii_gx_output_heap_request(WiiGx*,u32 heap,u32* size,u32* alignment);
 int wii_gx_output_own(void*,const GcnllrNativeGxCopy*);
 int wii_gx_output_pending(void*,u32,u32);
 int wii_gx_output_prepare(void*,u32,u32);

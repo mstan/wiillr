@@ -166,11 +166,11 @@ static int load_inputs(InputEvent* events,unsigned capacity) {
     unsigned count=0;char line[192];bool valid=true;
     while(fgets(line,sizeof line,file)) {
         if(line[0]=='#' || line[0]=='\n' || line[0]=='\r')continue;
-        unsigned long long at;unsigned buttons,present=1,pairing=0;char extra;
-        const int fields=sscanf(line,"%llu %x %u %u %c",&at,&buttons,&present,&pairing,&extra);
-        if((fields<2 || fields>4) || count==capacity || present>1 || pairing>1 || (buttons&~0x9f1fu) ||
+        unsigned long long at;unsigned buttons,present=1,pairing=0,x=512,y=384,point=0;char extra;
+        const int fields=sscanf(line,"%llu %x %u %u %u %u %u %c",&at,&buttons,&present,&pairing,&x,&y,&point,&extra);
+        if((fields<2 || (fields>4 && fields!=7)) || x>1023 || y>767 || point>1 || count==capacity || present>1 || pairing>1 || (buttons&~0x9f1fu) ||
            (count && at<events[count-1].at)){valid=false;break;}
-        events[count++]=(InputEvent){at,{(u16)buttons,{512,512,616},512,384,false,present!=0,pairing!=0}};
+        events[count++]=(InputEvent){at,{(u16)buttons,{512,512,616},(u16)x,(u16)y,point!=0,present!=0,pairing!=0}};
     }
     if(ferror(file))valid=false;fclose(file);return valid?(int)count:-1;
 }
@@ -223,6 +223,147 @@ static bool guest_step(CPUState* cpu,WiiMachine* machine,u32 cia) {
     machine->executing_interpreted=false;
     return step.ok;
 }
+/* Both compiled execution paths use one host turn. The active native
+ * bank can stay on its guest stack while the host pumps controls and
+ * devices. An already consumed deadline is never serviced again on exit. */
+typedef struct {
+    CPUState* cpu;
+    WiiMachine* machine;
+    WiiGx* gx;
+    WiiControl* control;
+    InputEvent* inputs;
+    WiiBluetoothInput* input_state;
+    bool* input_pending;
+    u64 limit,sync_at;
+    u64* exceptions;
+    unsigned input_count,input_next;
+    bool sync_pending,open,return_menu,stopping;
+#if GCN_COST_RING_ENABLED
+    unsigned turn_scope;
+    u64 field_before;
+#endif
+} WiiHostTurn;
+
+static bool turn_begin(WiiHostTurn* turn) {
+    CPUState* cpu=turn->cpu;
+    WiiMachine* machine=turn->machine;
+    WiiGx* gx=turn->gx;
+    WiiControl* control=turn->control;
+    while(!wii_control_poll(control)) {
+        if(wii_control_quit_requested(control) || cpu->halted || gx->quit)return false;
+    }
+    if(wii_control_quit_requested(control))return false;
+    if(turn->sync_pending && cpu->cycles>=turn->sync_at && machine->ios.bluetooth) {
+        if(!wii_bluetooth_press_sync(machine->ios.bluetooth)) {
+            fprintf(stderr,"Bluetooth sync request failed pc=%08x\n",cpu->pc);cpu->halted=true;return false;
+        }
+        fprintf(stderr,"console Sync button cycles=%llu\n",(unsigned long long)cpu->cycles);
+        turn->sync_pending=false;
+    }
+    /* Once a paused review switches to physical input, never reapply
+     * later scripted commands from the preparation journal. */
+    if(turn->input_next<(unsigned)turn->input_count && !gx->scripted_input && gx->visible)
+        turn->input_next=(unsigned)turn->input_count;
+    while(turn->input_next<(unsigned)turn->input_count && turn->inputs[turn->input_next].at<=cpu->cycles) {
+        turn->inputs[turn->input_next].input.nunchuk=turn->input_state->nunchuk;
+        *turn->input_state=turn->inputs[turn->input_next++].input;*turn->input_pending=true;
+    }
+    if(*turn->input_pending && machine->ios.bluetooth) {
+        wii_home_menu_mod_filter(&machine->ios,turn->input_state);
+        if(!wii_bluetooth_set_input(machine->ios.bluetooth,turn->input_state)) {
+            fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu->pc);cpu->halted=true;return false;
+        }
+        /* Use the same deferred handshake as launcher/loopback controls.
+         * A script's explicit pairing request can precede WPAD startup. */
+        if(turn->input_count>0 && turn->input_state->present && turn->input_state->pairing &&
+           !wii_bluetooth_pair_remote(machine->ios.bluetooth,0)) {
+            fprintf(stderr,"Scripted Remote pairing failed pc=%08x\n",cpu->pc);cpu->halted=true;return false;
+        }
+        fprintf(stderr,"virtual remote input cycles=%llu buttons=%04x present=%u\n",
+                (unsigned long long)cpu->cycles,turn->input_state->buttons,turn->input_state->present);
+        *turn->input_pending=false;
+    }
+#if GCN_COST_RING_ENABLED
+    gcn_cost_begin_turn(cpu->cycles,read_be32(cpu->ram+0xe4));
+    gcn_cost_owner_boundary(GCN_COST_OWNER_EXECUTION);
+#if WIILLR_PPC_STATIC
+    turn->turn_scope=gcn_cost_enter(GCN_COST_DISPATCH);
+#else
+    turn->turn_scope=gcn_cost_enter(GCN_COST_GUEST);
+#endif
+    turn->field_before=machine->fields;
+#endif
+#if WIILLR_PPC_STATIC
+    const u64 devices=wii_machine_deadline(machine,cpu->cycles);
+#if WIILLR_SCHED_DEADLINE
+    /* An MMIO observation can consume a GPU deadline in the middle of
+     * a block. It cannot move the original input, debug, presentation
+     * or host polling limit. Never rebase these on the MMIO timestamp. */
+    u64 host=wii_control_deadline(control,cpu->cycles+WII_MACHINE_POLL_PERIOD);
+    if(turn->limit<host)host=turn->limit;
+    if(turn->input_next<turn->input_count && turn->inputs[turn->input_next].at<host)
+        host=turn->inputs[turn->input_next].at;
+    if(turn->sync_pending && turn->sync_at<host)host=turn->sync_at;
+    cpu->cycle_deadline=devices<host?devices:host;
+#if WIILLR_FUNCTIONS
+    const u64 poll=wii_control_next_poll(control);
+    const u64 graphics=gx->api?gx->last_service+WII_GX_SERVICE_PERIOD:UINT64_MAX;
+    if(poll<host)host=poll;
+    if(graphics<host)host=graphics;
+    if(gx->api && gx->scanouts!=machine->fields)host=cpu->cycles;
+    machine->renewal_limit=host;
+#endif
+#else
+    cpu->cycle_deadline=wii_control_deadline(control,devices);
+#endif
+#endif
+    turn->open=true;
+    return true;
+}
+
+static void turn_finish(WiiHostTurn* turn) {
+    CPUState* cpu=turn->cpu;
+    WiiMachine* machine=turn->machine;
+    turn->open=false;
+#if GCN_COST_RING_ENABLED
+    gcn_cost_owner_boundary(GCN_COST_OWNER_DEVICES);
+#endif
+    gcn_cost_enter(GCN_COST_TIME);
+    wii_machine_tick(machine,cpu);
+#ifdef RECOMP_LAUNCHER
+    turn->return_menu=wii_host_session_menu_requested(&machine->ios);
+#endif
+    if(!turn->return_menu && (!machine->ios.launch_pending || cpu->halted)) {
+#if GCN_COST_RING_ENABLED
+        gcn_cost_owner_boundary(GCN_COST_OWNER_GRAPHICS);
+#endif
+        gcn_cost_enter(GCN_COST_GRAPHICS);
+        if(!wii_gx_tick(turn->gx)){fprintf(stderr,"native GX failed\n");cpu->halted=true;}
+    }
+#if GCN_COST_RING_ENABLED
+    gcn_cost_leave(turn->turn_scope);
+    gcn_cost_end_turn(cpu->cycles);
+    if(machine->fields!=turn->field_before)gcn_cost_finish_field(machine->fields,cpu->cycles);
+#endif
+}
+
+#if WIILLR_FUNCTIONS
+static bool turn_step(void* host,u32 pc) {
+    WiiHostTurn* turn=host;
+    return guest_step(turn->cpu,turn->machine,pc);
+}
+
+static bool turn_renew(void* host) {
+    WiiHostTurn* turn=host;
+    turn_finish(turn);
+    if(turn->return_menu || turn->machine->ios.launch_pending || turn->gx->quit ||
+       turn->cpu->halted || turn->cpu->cycles>=turn->limit)return false;
+    if(!turn_begin(turn)){turn->stopping=true;return false;}
+    if(turn->cpu->exception)++*turn->exceptions;
+    return true;
+}
+#endif
+
 static u64 title_native_base,title_interpreted_base;
 static bool bootstrap_check(bool ok,u64 title,const char* check) {
     if(!ok)fprintf(stderr,"title bootstrap refused: title=%016llx check=%s\n",(unsigned long long)title,check);
@@ -671,7 +812,7 @@ static int run(int argc, char** argv) {
 #else
     const GcnOverlayModule* native_module=NULL;
 #endif
-    u64 steps = 0, exceptions = 0;unsigned input_next=0;bool input_pending=false;
+    u64 steps = 0, exceptions = 0;bool input_pending=false;
     WiiBluetoothInput input_state={0};
     input_state.accel[0]=input_state.accel[1]=512;input_state.accel[2]=616;
     const char* extension=getenv("WIILLR_REMOTE_EXTENSION");
@@ -684,11 +825,17 @@ static int run(int argc, char** argv) {
     WiiControl* control=wii_control_start(&cpu,&machine,&gx,&input_state,&input_pending,native_module);
     title_share_begin(&machine);
 #if WIILLR_DEVELOPMENT
-    if(getenv("WIILLR_CONTROL_PORT") && !control){wii_dsp_stop(&machine.dsp);wii_gx_stop(&gx);wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;}
+    if((getenv("WIILLR_CONTROL_PORT") || getenv("RECOMP_REVIEW_ENDPOINT_FILE")) && !control) {
+        wii_audio_stop();wii_dsp_stop(&machine.dsp);wii_gx_stop(&gx);
+        wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;
+    }
 #endif
 #if GCN_COST_RING_ENABLED
     gcn_cost_init(cpu.cycles);
 #endif
+    WiiHostTurn turn={.cpu=&cpu,.machine=&machine,.gx=&gx,.control=control,.inputs=inputs,
+        .input_state=&input_state,.input_pending=&input_pending,.limit=limit,.sync_at=sync_at,
+        .exceptions=&exceptions,.input_count=(unsigned)input_count,.sync_pending=sync_pending};
     while (
 #if WIILLR_PPC_STATIC
            cpu.cycles < limit &&
@@ -697,53 +844,23 @@ static int run(int argc, char** argv) {
 #endif
            !cpu.halted && (!stop || cpu.pc != stop)) {
         u32 cia = cpu.pc;
-        if(!wii_control_poll(control))continue;
-        if(wii_control_quit_requested(control))break;
-        if(sync_pending && cpu.cycles>=sync_at && machine.ios.bluetooth) {
-            if(!wii_bluetooth_press_sync(machine.ios.bluetooth)) {
-                fprintf(stderr,"Bluetooth sync request failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
-            }
-            fprintf(stderr,"console Sync button cycles=%llu\n",(unsigned long long)cpu.cycles);
-            sync_pending=false;
-        }
-        while(input_next<(unsigned)input_count && inputs[input_next].at<=cpu.cycles) {
-            inputs[input_next].input.nunchuk=input_state.nunchuk;
-            input_state=inputs[input_next++].input;input_pending=true;
-        }
-        if(input_pending && machine.ios.bluetooth) {
-            wii_home_menu_mod_filter(&machine.ios,&input_state);
-            if(!wii_bluetooth_set_input(machine.ios.bluetooth,&input_state)) {
-                fprintf(stderr,"Bluetooth input submission failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
-            }
-            /* Use the same deferred handshake as launcher/loopback controls.
-             * A script's explicit pairing request can precede WPAD startup. */
-            if(input_count>0 && input_state.present && input_state.pairing &&
-               !wii_bluetooth_pair_remote(machine.ios.bluetooth,0)) {
-                fprintf(stderr,"Scripted Remote pairing failed pc=%08x\n",cpu.pc);cpu.halted=true;break;
-            }
-            fprintf(stderr,"virtual remote input cycles=%llu buttons=%04x present=%u\n",
-                    (unsigned long long)cpu.cycles,input_state.buttons,input_state.present);
-            input_pending=false;
-        }
+        if(!turn_begin(&turn))break;
 #if WIILLR_PPC_STATIC
-#if GCN_COST_RING_ENABLED
-        gcn_cost_begin_turn(cpu.cycles,read_be32(cpu.ram+0xe4));
-        gcn_cost_owner_boundary(GCN_COST_OWNER_EXECUTION);
-        const unsigned turn_scope=gcn_cost_enter(GCN_COST_DISPATCH);
-        const u64 field_before=machine.fields;
-#endif
-        cpu.cycle_deadline=wii_control_deadline(control,wii_machine_deadline(&machine,cpu.cycles));
-#if WIILLR_SCHED_DEADLINE
-        if(limit<cpu.cycle_deadline)cpu.cycle_deadline=limit;
-        if(input_next<(unsigned)input_count && inputs[input_next].at<cpu.cycle_deadline)
-            cpu.cycle_deadline=inputs[input_next].at;
-        if(sync_pending && sync_at<cpu.cycle_deadline)cpu.cycle_deadline=sync_at;
-#endif
         do {
 #if GCN_COST_RING_ENABLED
         gcn_cost_thread_boundary(cpu.cycles,read_be32(cpu.ram+0xe4));
 #endif
         cia=cpu.pc;
+#if WIILLR_FUNCTIONS
+        /* A missing or modified instruction uses the original checked
+         * page, whose guest-fault guard never spans a fiber transfer. */
+        if(wii_native_session(&cpu,turn_renew,turn_step,&turn)) {
+            ++steps;
+            if(!turn.open || cpu.halted || cpu.exception ||
+               cpu.cycles>=cpu.cycle_deadline || (stop && cpu.pc==stop))break;
+            cia=cpu.pc;
+        }
+#endif
         if(!guest_step(&cpu,&machine,cia))break;
 #if WIILLR_NATIVE_CHAIN
         steps+=1+wii_native_chained_dispatches();
@@ -757,25 +874,13 @@ static int run(int argc, char** argv) {
         } while(0);
 #endif
 #else
-#if GCN_COST_RING_ENABLED
-        gcn_cost_begin_turn(cpu.cycles,read_be32(cpu.ram+0xe4));
-        gcn_cost_owner_boundary(GCN_COST_OWNER_EXECUTION);
-        const unsigned turn_scope=gcn_cost_enter(GCN_COST_GUEST);
-        const u64 field_before=machine.fields;
-#endif
         if(!guest_step(&cpu,&machine,cpu.pc))break;
         ++steps;
 #endif
-#if GCN_COST_RING_ENABLED
-        gcn_cost_owner_boundary(GCN_COST_OWNER_DEVICES);
-#endif
-        gcn_cost_enter(GCN_COST_TIME);
-        wii_machine_tick(&machine, &cpu);
-#ifdef RECOMP_LAUNCHER
-        if(wii_host_session_menu_requested(&machine.ios)) {
+        if(turn.open)turn_finish(&turn);
+        if(turn.return_menu) {
             restart_launcher=true;printf("{\"host_menu_return\":\"launcher\"}\n");break;
         }
-#endif
         if(machine.ios.launch_pending && !cpu.halted) {
             if(!bootstrap_launch(&cpu,&machine,&gx,argv[argc-3],gx_library,gx_data,gx_cache,selected_irom,selected_coef)) {
                 fprintf(stderr,"native title bootstrap failed\n");cpu.halted=true;
@@ -783,17 +888,7 @@ static int run(int argc, char** argv) {
             input_pending=true;
             continue;
         }
-#if GCN_COST_RING_ENABLED
-        gcn_cost_owner_boundary(GCN_COST_OWNER_GRAPHICS);
-#endif
-        gcn_cost_enter(GCN_COST_GRAPHICS);
-        if(!wii_gx_tick(&gx)) {fprintf(stderr,"native GX failed\n");cpu.halted=true;}
-#if GCN_COST_RING_ENABLED
-        gcn_cost_leave(turn_scope);
-        gcn_cost_end_turn(cpu.cycles);
-        if(machine.fields!=field_before)gcn_cost_finish_field(machine.fields,cpu.cycles);
-#endif
-        if(gx.quit)break;
+        if(gx.quit || turn.stopping)break;
         if (cpu.exception) {
             if (exceptions < 8)
                 fprintf(stderr, "exception delivered=%08x vector=%08x instruction_pc=%08x\n",

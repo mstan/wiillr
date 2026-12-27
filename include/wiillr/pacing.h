@@ -14,6 +14,8 @@ typedef struct {
     double period_seconds;
 } WiiPacing;
 void wii_pacing_reset(WiiPacing*);
+uint64_t wii_pacing_sleep_ns(void);
+uint64_t wii_pacing_lost_ns(void);
 void wii_pacing_on_field(WiiPacing*, double period_seconds);
 
 #ifdef __cplusplus

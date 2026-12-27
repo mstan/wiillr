@@ -46,9 +46,13 @@ bool wii_gx_set_player_input(WiiGx*,WiiGxPlayerInput,void*);
 bool wii_gx_set_interpolation(WiiGx*,u32 hz);
 void wii_gx_interpolation_stats(const WiiGx*,GcWiiNativeInterpolationStats*);
 #endif
+void wii_gx_fit_extent(const WiiGx*,unsigned width,unsigned height);
 bool wii_gx_console_view(WiiGx*,bool wide,unsigned ir_width,unsigned ir_height);
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx*,uint16_t x,uint16_t y);
 bool wii_gx_start(WiiGx*,WiiMachine*,CPUState*,const char* library,const char* data,const char* cache);
+enum {WII_GX_SERVICE_PERIOD=16384u};
 bool wii_gx_tick(WiiGx*);
+bool wii_gx_output_totals(WiiGx*,u64* frame,u64* staging,u64* layers);
+u64 wii_gx_live_polls(const WiiGx*);
 void wii_gx_stop(WiiGx*);
 #endif

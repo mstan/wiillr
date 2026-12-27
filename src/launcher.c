@@ -18,6 +18,7 @@
 #include <recomp_mod/sha256.h>
 #include <recomp_persistence/atomic_file.h>
 #include <SDL3/SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,6 +159,13 @@ static int launcher_run_window(const char* title,RecompLauncherCSettings* io,
     const bool catalog=mod_catalog_target(game,image,directory,sizeof directory,id,sizeof id,sha) &&
         wii_mod_catalog_open(directory,id,sha,game->aspect_labels!=NULL);
     RecompLauncherCGameInfo shown=*game;
+#ifdef WIILLR_DISC_PRODUCT
+    /* The original capabilities still drive INI validation and persistence.
+     * Only Mods presents these controls, including on the F1 screen. */
+    shown.has_supersampling=0;shown.has_frame_interp=0;
+    shown.internal_resolution_labels=NULL;shown.internal_resolution_values=NULL;
+    shown.num_internal_resolutions=0;
+#endif
     shown.mods=wii_mod_catalog_provider(game->mods,game->in_session!=0);
     if(catalog) {
         /* Widescreen in Mods owns the view; Settings has no aspect control. */
@@ -192,8 +200,23 @@ static bool session_review(void* user,bool visible,u32 volume) {
     int count=0;SDL_Window** windows=SDL_GetWindows(&count);bool ok=false;
     for(int i=0;windows && i<count;++i) {
         if(strcmp(SDL_GetWindowTitle(windows[i]),game_caption(gx)))continue;
-        ok=visible?(SDL_SetWindowFullscreen(windows[i],false) && SDL_ShowWindow(windows[i])):
-            SDL_HideWindow(windows[i]);
+        SDL_Window* window=windows[i];
+        if(!visible)ok=SDL_HideWindow(window);
+        else {
+            SDL_Rect bounds;int w,h;
+            if(!SDL_SetWindowFullscreen(window,false) ||
+               !SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window),&bounds) ||
+               !SDL_GetWindowSize(window,&w,&h) || w<=0 || h<=0)break;
+            // Allow for window decorations before the hidden window has a
+            // non-client area, then center it on its own display.
+            const int max_w=bounds.w-48,max_h=bounds.h-96;
+            if(max_w<=0 || max_h<=0)break;
+            if(w>max_w){h=(int)((int64_t)h*max_w/w);w=max_w;}
+            if(h>max_h){w=(int)((int64_t)w*max_h/h);h=max_h;}
+            ok=SDL_SetWindowSize(window,w,h) &&
+               SDL_SetWindowPosition(window,bounds.x+(bounds.w-w)/2,bounds.y+(bounds.h-h)/2) &&
+               SDL_ShowWindow(window);
+        }
         break;
     }
     SDL_free(windows);
@@ -201,10 +224,31 @@ static bool session_review(void* user,bool visible,u32 volume) {
     char gain[8];snprintf(gain,sizeof gain,"%u",volume);
     if(!set_env("GCNLLR_RENDER_HIDDEN",visible?"0":"1") ||
        !set_env("GCN_AUDIO_VOLUME",gain))return false;
+    /* A review may start under the hidden launcher. Hand live input back
+     * only after the window and audio have both changed successfully. */
+    if(visible) {
+        // Retire the scripted launcher before the first in-game Settings
+        // action. Later dialogs are interactive and must never replay Play.
+        // launcher_debug reads SDL's snapshot while its platform backend
+        // reads the process environment. Clear both, including on POSIX
+        // where an empty but present variable would still hide the window.
+        SDL_Environment* env=SDL_GetEnvironment();
+        if(!env ||
+           (SDL_getenv("LNG_TEST_HIDDEN") && !SDL_UnsetEnvironmentVariable(env,"LNG_TEST_HIDDEN")) ||
+           (SDL_getenv("LNG_SCRIPT") && !SDL_UnsetEnvironmentVariable(env,"LNG_SCRIPT")))return false;
+#ifdef _WIN32
+        if(!set_env("LNG_TEST_HIDDEN","") || !set_env("LNG_SCRIPT",""))return false;
+#else
+        if(unsetenv("LNG_TEST_HIDDEN") || unsetenv("LNG_SCRIPT"))return false;
+#endif
+        if(!set_env("WIILLR_WINDOW","1"))return false;
+        SDL_SetHint("GCNLLR_RENDER_HIDDEN","0");
+    }
+    gx->visible=visible;
     settings.enable_audio=1;settings.volume=(int)volume;
     wii_pacing_reset(&gx->machine->pacing);return true;
 }
-static bool session_settings(void* user) {
+static bool session_settings_window(void* user) {
     WiiGx* gx=user;session_cursor(false);
     /* This callback runs between fields on the simulation/graphics owner.
      * The shared in-session launcher freezes that owner until RESUME. */
@@ -230,6 +274,16 @@ static bool session_settings(void* user) {
     input_release=true;
     if(action==RECOMP_LAUNCHER_RESULT_QUIT)gx->quit=true;
     return !gx->cpu->halted;
+}
+
+static bool session_settings(void* user) {
+    WiiGx* gx=user;
+    if(!wii_audio_hold(WII_AUDIO_HOLD_SETTINGS,true)){gx->cpu->halted=true;return false;}
+    const bool ok=session_settings_window(user);
+    if(!gx->quit && !gx->cpu->halted && !wii_audio_hold(WII_AUDIO_HOLD_SETTINGS,false)) {
+        gx->cpu->halted=true;return false;
+    }
+    return ok;
 }
 
 static void session_input(void* user,GcnllrPad* pad) {
@@ -303,6 +357,25 @@ bool wii_launcher_window(WiiGx* gx) {
     }
     return launcher_window(gx);
 }
+static bool window_interpolation(WiiGx* gx,SDL_Window* window) {
+#if defined(WIILLR_DISC_PRODUCT) && defined(GC_WII_NATIVE_INTERPOLATION_ABI)
+    /* A missing or out-of-range display rate must not prevent launch or
+     * Resume. Keep the saved choice so it applies again on another display. */
+    if(!settings.frame_interp)return wii_gx_set_interpolation(gx,0);
+    const int fixed=disc_presentation_rate(settings.frame_interp_fps);
+    if(fixed)return wii_gx_set_interpolation(gx,(u32)fixed);
+    const SDL_DisplayMode* mode=SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    const float hz=mode && isfinite(mode->refresh_rate)?mode->refresh_rate:0.0f;
+    const u32 target=hz<30.5f?0u:hz>360.0f?360u:(u32)(hz+0.5f);
+    if(!target || hz>360.0f)
+        fprintf(stderr,"launcher: display refresh %.2f Hz, effective interpolation target %u Hz\n",hz,target);
+    return wii_gx_set_interpolation(gx,target);
+#else
+    (void)gx;(void)window;
+    return true;
+#endif
+}
+
 static bool launcher_window(WiiGx* gx) {
     static SDL_WindowID applied_window;
     static int applied_scale,applied_fullscreen,applied_view;
@@ -341,12 +414,6 @@ static bool launcher_window(WiiGx* gx) {
      * new window or an explicit settings edit may replace its geometry. */
     const bool resize=applied_window!=window_id || applied_scale!=settings.window_scale ||
         applied_fullscreen!=settings.fullscreen || applied_view!=settings.aspect_index;
-#if defined(WIILLR_DISC_PRODUCT) && defined(GC_WII_NATIVE_INTERPOLATION_ABI)
-    const SDL_DisplayMode* mode=settings.frame_interp?
-        SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)):NULL;
-    if(settings.frame_interp && (!mode || !(mode->refresh_rate>0)))return false;
-    if(!wii_gx_set_interpolation(gx,mode?(u32)(mode->refresh_rate+0.5f):0))return false;
-#endif
     if(renderer && view_supported() && !product_set_view(gx,settings.aspect_index))return false;
     gx->host_input_user=gx;gx->host_input=session_input;
     gx->host_settings=renderer || pointing?session_settings:NULL;
@@ -361,7 +428,7 @@ static bool launcher_window(WiiGx* gx) {
         cursor_owner=gx;
     }
     /* Audio/input edits and Resume preserve a manually resized Fit window. */
-    if(!resize)return true;
+    if(!resize)return window_interpolation(gx,window);
     const int width=640*settings.window_scale;
     const int height=settings.aspect_index==2?2*((width*9/21+1)/2):
         settings.aspect_index?2*((width*9/16+1)/2):480*settings.window_scale;
@@ -381,7 +448,7 @@ static bool launcher_window(WiiGx* gx) {
         applied_fullscreen=settings.fullscreen;applied_view=settings.aspect_index;
     }
     if(!ok)fprintf(stderr,"launcher: unable to apply game window settings: %s\n",SDL_GetError());
-    return ok;
+    return ok && window_interpolation(gx,window);
 }
 bool wii_launcher_window_extent(WiiGx* gx,unsigned* w,unsigned* h,bool resize) {
     if(!gx || !w || !h || !SDL_IsMainThread())return false;

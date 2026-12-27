@@ -31,6 +31,9 @@ typedef struct {
     uint64_t pushed_frames,pulled_frames,underrun_events,overflow_drops;
     uint64_t stretch_events,stretch_frames,recoveries,skipped_frames;
     double fill_ms;
+    /* Device-rate output, before gain. A pulled frame can be live,
+     * concealed, a primed fade/hold, or silence while re-priming. */
+    uint64_t total_frames,requested_frames,queued_frames,priming_frames;
 } WiiAudioStats;
 
 /* Default-on with GCN_WINDOW=1; default-off for headless/oracle runs.
@@ -40,10 +43,17 @@ typedef struct {
  * and stop from the producer (guest) thread. */
 bool wii_audio_start(uint32_t sample_rate);
 void wii_audio_stop(void);
+/* Producer-thread owners. These are idempotent holds on a running
+ * stream, not a reset or discontinuity. Keep PCM queued on pause. */
+typedef enum { WII_AUDIO_HOLD_SIMULATION=1, WII_AUDIO_HOLD_SETTINGS=2 } WiiAudioHold;
+bool wii_audio_hold(WiiAudioHold owner,bool active);
 /* WiiDsp output sink. `bytes` is normally one 32-byte AID block. */
 void wii_audio_submit_be_s16(void* user,const uint8_t* samples,uint32_t bytes);
 /* Big-endian R/L -> native-endian interleaved L/R signed 16-bit. */
 uint32_t wii_audio_convert_be_s16(int16_t* dst,const uint8_t* src,uint32_t bytes);
+/* Publish the last partial block before a VI wait. Returns the live
+ * stream's shortfall from its existing target in ms, zero while idle. */
+double wii_audio_release_field(void);
 void wii_audio_get_stats(WiiAudioStats* out);
 /* Live host gain, 0..100. Never changes guest PCM, capture or counters. */
 bool wii_audio_set_volume(uint32_t percent);

@@ -12,13 +12,14 @@ from pathlib import Path, PureWindowsPath
 import platform
 import re
 import tempfile
+import urllib.request
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from product import load as load_product
+from product import load as load_product, pipeline_target
 from provider_provenance import resolve as resolve_providers, resolve_consumer, cmake_definitions, verify_cache
 TOOLS = ("wiillr-discover", "wiillr-starlet-discover", "wiillr-nand-setup", "dolrecomp", "wiillr-disc-image")
 
@@ -29,6 +30,33 @@ def digest(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(chunk)
     return value.hexdigest()
+
+
+def launcher_cover(product: dict, build: Path) -> Path | None:
+    """Resolve local artwork or a content-pinned cover during the developer build."""
+    if product.get("cover"):
+        return Path(product["cover"])
+    url = product.get("cover_url")
+    if not url:
+        return None
+    sha = product.get("cover_sha256", "")
+    if not url.startswith("https://") or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        raise ValueError("Launcher artwork requires an HTTPS URL and SHA-256 digest")
+    target = build / "launcher-art" / (sha + ".png")
+    if target.is_file() and digest(target) == sha:
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with urllib.request.urlopen(url) as response:
+            data = response.read(8 * 1024 * 1024 + 1)
+    except OSError as error:
+        print(f"Optional launcher cover unavailable ({error}). Using the local artwork gallery.", file=sys.stderr)
+        return None
+    if (len(data) > 8 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n") or
+            hashlib.sha256(data).hexdigest() != sha):
+        raise ValueError("Launcher cover does not match the declared PNG")
+    target.write_bytes(data)
+    return target
 
 
 def below(root: Path, value: str) -> Path:
@@ -43,7 +71,8 @@ def below(root: Path, value: str) -> Path:
     return path
 
 
-def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = None) -> dict:
+def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = None,
+                  recipe_target: dict | None = None) -> dict:
     if inputs is None:
         if game:
             raise ValueError("Game builds require --source with the original image, or --inputs-dir with verified generated inputs")
@@ -69,6 +98,16 @@ def verify_inputs(inputs: Path | None, game: bool, catalog_spec: dict | None = N
             if recorded != provider["revision"]:
                 raise ValueError("Source provider revision differs: " + provider["path"])
         recipe=manifest.get('recipe',{})
+        if recipe_target is not None:
+            # write_program_table already binds the complete disc descriptor,
+            # revision and extracted DOL to this receipt and generated catalog.
+            # A compressed container digest is not the canonical ISO digest.
+            source = recipe.get("input", {})
+            if recipe.get("name") != "original-programs-v2":
+                raise ValueError("Portable recipes require the original program receipt")
+            if (Path(source.get("path", "")).suffix.lower() == ".iso" and
+                    source.get("sha256") != recipe_target["disc_sha256"]):
+                raise ValueError("Prepared graphics target differs from the source ISO")
         if recipe.get('name') in ('original-channel-v1','original-programs-v2'):
             originals=recipe.get('originals',[recipe.get('original',{})])
             if not originals or any(not isinstance(row.get('boot_sha256'),str) for row in originals):
@@ -135,6 +174,32 @@ def architecture(value: str | None) -> str:
 def copy_product(source: Path, destination: Path) -> None:
     if source.resolve() != destination.resolve():
         shutil.copy2(source, destination)
+
+
+def prepare_pipelines(product, products, core, graphics, binary, metadata):
+    """Own only a generated resource in the build. Never touch a profile."""
+    output = binary / "initial_pipeline_cache.db"
+    if output.is_symlink() or (output.exists() and not output.is_file()):
+        raise ValueError("Expected a regular generated pipeline seed")
+    if output.exists():
+        prior = json.loads(metadata.read_text(encoding="utf-8")) if metadata.is_file() else {}
+        if prior.get("pipeline_cache", {}).get("sha256") != digest(output):
+            raise ValueError("Unrecognized initial_pipeline_cache.db in the build output")
+    if "pipeline_manifest" not in product:
+        output.unlink(missing_ok=True)
+        return
+    # Honor the same selected core used to configure and link this renderer.
+    sys.path.insert(0, str(core / "tools"))
+    try:
+        from pipeline_recipes import compile_seed
+    finally:
+        sys.path.pop(0)
+    report = compile_seed(Path(product["pipeline_manifest"]), output,
+                          target=pipeline_target(product),
+                          renderer=graphics / "gcnllr-services/renderer-recipe-abi.json")
+    report["renderer_sha256"] = digest(Path(products["gx_library"]))
+    products["pipeline_cache"] = report
+    print(f"Prepared {report['rows']} {report['variant']} graphics recipes", flush=True)
 
 
 def find_tool(build: Path, name: str, extension: str) -> Path:
@@ -280,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         from source_inputs import prepare
         args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs,args.common_key)
     inputs = input_bundle(args.inputs_dir, build, args.inputs_sha256)
-    identity = verify_inputs(inputs, game, product.get("catalog"))
+    identity = verify_inputs(inputs, game, product.get("catalog"),
+                             pipeline_target(product) if "pipeline_manifest" in product else None)
     providers = resolve_providers(ROOT, inputs, game, args.cmake_definition)
     providers.update(resolve_consumer(product,build/'source-providers'))
     missing = preflight(providers, game)
@@ -366,12 +432,18 @@ def main(argv: list[str] | None = None) -> int:
     compressed = False
     product_definition = ["-DWIILLR_PRODUCT_CMAKE=" + product["cmake"]] if game else []
     if game:
+        # Reset a prior development-only emitter override on incremental builds.
+        functions = providers.get("powerpc-functions", providers["powerpc-recomp-core"])
+        product_definition.append("-DWIILLR_FUNCTION_SOURCE_DIR=" + Path(functions["path"]).as_posix())
         from runtime_programs import write_program_table
         program_table = build / 'original-programs.inc'
         compressed = write_program_table(product, providers, inputs, program_table)
         product_definition.append('-DWIILLR_ORIGINAL_PROGRAMS=' + program_table.as_posix())
-    if game and product.get('cover'):
-        product_definition.append('-DWIILLR_COVER_ART='+product['cover'])
+    if game:
+        cover = launcher_cover(product, build)
+        if cover:
+            product["cover"] = str(cover)
+        product_definition.append("-DWIILLR_COVER_ART=" + (cover.as_posix() if cover else ""))
     run(["cmake", "-S", str(ROOT), "-B", str(cpu), *initial, *common,
          *("-D" + definition for definition in cmake_definitions(providers)),
          *("-D" + definition for definition in args.cmake_definition), *product_definition],environment=gpu_environment)
@@ -505,7 +577,13 @@ def main(argv: list[str] | None = None) -> int:
         'build_kind':'development' if enabled('WIILLR_DEVELOPMENT') else 'player',
         'diagnostic_rings':enabled('GCN_DIAGNOSTIC_RINGS'),
         'cost_ring':enabled('GCN_COST_RING'),'cpu_cache_sha256':digest(cache_path)}
-    if game:products['native_sha256']=digest(Path(products['native_exe']))
+    if game:
+        products["native_sha256"] = digest(Path(products["native_exe"]))
+        if settings.get("WIILLR_NATIVE_FUNCTIONS") == "ON":
+            products["release_configuration"]["native_functions"] = {
+                "provider_revision": functions["revision"], "dirty": functions["dirty"],
+                "identity": (cpu / "dol-functions" / "identity").read_text().strip()}
+        prepare_pipelines(product, products, core, graphics, binary, build / "build-products.json")
     (build / "build-products.json").write_text(json.dumps(products, indent=2) + "\n")
     if not args.no_package:
         command = [sys.executable, str(ROOT / "tools/package_release.py"), "--product", args.product,

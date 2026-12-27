@@ -15,46 +15,170 @@ static bool product_pointing(const WiiGx* gx){return active;}
 static bool product_default_fit(const RecompLauncherCGameInfo* game){return true;}
 static bool product_active(const WiiGx* gx){return active;}
 static bool product_renderer_active(const WiiGx* gx){return active;}
-static void product_extent(const WiiGx* gx,unsigned w,unsigned h,bool fit){}
+static void product_extent(const WiiGx* gx,unsigned w,unsigned h,bool fit) {
+#if WIILLR_DISC_ADAPTIVE_VIEW
+    if(fit && w && h)wii_gx_fit_extent(gx,w,h);
+#endif
+}
 static const char* game_caption(const WiiGx* gx){return caption;}
 static bool product_set_view(WiiGx* gx,int view) {
     const bool wide=view!=WII_VIEW_ORIGINAL;
-    return wii_gx_console_view(gx,wide,wide?WII_DISC_IR_WIDE_WIDTH:WII_DISC_IR_WIDTH,WII_DISC_IR_HEIGHT);
+    if(!wii_gx_console_view(gx,wide,wide?WII_DISC_IR_WIDE_WIDTH:WII_DISC_IR_WIDTH,WII_DISC_IR_HEIGHT))return false;
+#if WIILLR_DISC_ADAPTIVE_VIEW
+    if(view!=WII_VIEW_FIT)
+        wii_gx_fit_extent(gx,view==WII_VIEW_21_9?21:wide?16:4,wide?9:3);
+#endif
+    return true;
 }
-static void product_in_session(void){record_input=wii_diagnostics_enabled();}
+/* The UI edits its own settings copy. Keep mod edits separate until it
+ * returns, then persist through the same Wii keys as previous builds. */
+static bool upscale,interpolate;
+static int scale_index=1,rate_index;
+static const struct {int hz;const char* label;} rates[]={
+    {0,"Display refresh"},
+#if !WIILLR_DISC_NATIVE_60HZ
+    {60,"60 Hz"},
+#endif
+    {120,"120 Hz"},{144,"144 Hz"},{165,"165 Hz"},{240,"240 Hz"},{360,"360 Hz"}
+};
+/* A stale or hand-edited rate must never reach the graphics service. */
+static int disc_rate_index(int hz){
+    for(int i=1;i<(int)SDL_arraysize(rates);i++)if(rates[i].hz==hz)return i;
+    return 0;
+}
+static int disc_presentation_rate(int hz){return rates[disc_rate_index(hz)].hz;}
+static void disc_mods_begin(void) {
+    record_input=wii_diagnostics_enabled();
+    upscale=false;
+    for(int i=1;i<(int)SDL_arraysize(resolution_values);++i)
+        if(settings.internal_resolution==resolution_values[i]){scale_index=i;upscale=true;break;}
+    interpolate=settings.frame_interp!=0;
+    rate_index=disc_rate_index(settings.frame_interp_fps);
+}
+static void product_in_session(void){disc_mods_begin();}
 static void product_mod_finish(RecompLauncherCGameInfo* game,const RecompLauncherCSettings* before){
+    settings.internal_resolution=resolution_values[upscale?scale_index:0];
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+    settings.frame_interp=interpolate;
+    settings.frame_interp_fps=rates[rate_index].hz;
+#endif
     launcher_settings_save(&settings,before,game);
 }
 static void product_host_actions(unsigned actions){}
 
-static int recording_count(void* ctx){return 1;}
-static int recording_get(void* ctx,int index,RecompLauncherCModPackage* out) {
-    if(index || !out)return 0;
+typedef struct {
+    const char *package,*id,*name,*group,*description;
+    bool* enabled;
+} DiscMod;
+static const DiscMod disc_features[]={
+    {"wii.internal-resolution","internal-resolution","Internal resolution","Display",
+     "Render the game at a higher resolution for sharper edges. Turn off for original resolution.",&upscale},
+#ifdef GC_WII_NATIVE_INTERPOLATION_ABI
+    {"wii.frame-interpolation","frame-interpolation","Frame interpolation","Display",
+     "Generate intermediate frames for smoother motion. Follow your display or choose a fixed rate.",&interpolate},
+#endif
+    {"wii.diagnostics","record-input","Diagnostics and input recording","Diagnostics",
+     "Save Wii Remote inputs with the local session diagnostics.",&record_input}
+};
+
+static int disc_mod_count(void* ctx){return (int)SDL_arraysize(disc_features);}
+static int disc_package(void* ctx,int index,RecompLauncherCModPackage* out) {
+    if(!out || index<0 || index>=disc_mod_count(ctx))return 0;
+    const DiscMod* mod=&disc_features[index];
     memset(out,0,sizeof *out);
-    strcpy(out->id,"wii.diagnostics");strcpy(out->name,"Diagnostics");
+    SDL_strlcpy(out->id,mod->package,sizeof out->id);
+    SDL_strlcpy(out->name,mod->enabled==&record_input?"Diagnostics":mod->name,sizeof out->name);
+    SDL_strlcpy(out->description,mod->description,sizeof out->description);
     strcpy(out->version,"1.0");strcpy(out->license,"GPL-3.0-or-later");
-    out->enabled=record_input;return 1;
+    out->enabled=*mod->enabled;return 1;
 }
-static int recording_feature(void* ctx,int index,RecompLauncherCModFeature* out) {
-    if(index || !out)return 0;
+static int disc_feature(void* ctx,int index,RecompLauncherCModFeature* out) {
+    RecompLauncherCModPackage pkg;
+    if(!out || !disc_package(ctx,index,&pkg))return 0;
+    const DiscMod* mod=&disc_features[index];
     memset(out,0,sizeof *out);
-    strcpy(out->package_id,"wii.diagnostics");strcpy(out->package_name,"Diagnostics");
-    strcpy(out->package_version,"1.0");strcpy(out->id,"record-input");
-    strcpy(out->name,"Diagnostics and input recording");strcpy(out->group,"Diagnostics");
-    strcpy(out->description,"Save Wii Remote inputs with the local session diagnostics.");
-    out->enabled=record_input;return 1;
+    SDL_strlcpy(out->package_id,pkg.id,sizeof out->package_id);
+    SDL_strlcpy(out->package_name,pkg.name,sizeof out->package_name);
+    SDL_strlcpy(out->package_version,pkg.version,sizeof out->package_version);
+    SDL_strlcpy(out->id,mod->id,sizeof out->id);
+    SDL_strlcpy(out->name,mod->name,sizeof out->name);
+    SDL_strlcpy(out->group,mod->group,sizeof out->group);
+    SDL_strlcpy(out->description,mod->description,sizeof out->description);
+    out->enabled=pkg.enabled;
+    out->option_count=mod->enabled==&upscale || mod->enabled==&interpolate;
+    return 1;
 }
-static int recording_enable(void* ctx,const char* package,const char* feature,int enabled) {
-    if(!package || strcmp(package,"wii.diagnostics") || !feature || strcmp(feature,"record-input"))return 0;
-    record_input=enabled!=0;return 1;
+static int disc_enable(void* ctx,const char* package,const char* feature,int enabled) {
+    if(!package)return 0;
+    for(int i=0;i<disc_mod_count(ctx);i++){
+        const DiscMod* mod=&disc_features[i];
+        if(!strcmp(package,mod->package) && (!feature || !strcmp(feature,mod->id))){
+            *mod->enabled=enabled!=0;return 1;
+        }
+    }
+    return 0;
+}
+static int disc_package_enable(void* ctx,const char* package,int enabled){
+    return disc_enable(ctx,package,NULL,enabled);
+}
+typedef struct {
+    const char* id;
+    const char* label;
+    int* selected;
+    int first,count;
+    const char* (*choice)(int);
+} DiscOption;
+static const char* scale_label(int i){return resolution_labels[i];}
+static const char* rate_label(int i){return rates[i].label;}
+static const DiscOption* disc_option_for(const char* package,const char* feature) {
+    static const DiscOption scale={"scale","Resolution scale",&scale_index,1,SDL_arraysize(resolution_values)-1,scale_label};
+    static const DiscOption rate={"target-fps","Presentation rate",&rate_index,0,SDL_arraysize(rates),rate_label};
+    if(!package || !feature)return NULL;
+    for(int i=0;i<disc_mod_count(NULL);i++){
+        const DiscMod* mod=&disc_features[i];
+        if(strcmp(package,mod->package) || strcmp(feature,mod->id))continue;
+        if(mod->enabled==&upscale)return &scale;
+        if(mod->enabled==&interpolate)return &rate;
+    }
+    return NULL;
+}
+static int disc_option(void* ctx,const char* package,const char* feature,int index,RecompLauncherCModOption* out){
+    const DiscOption* o=disc_option_for(package,feature);
+    if(!out || index || !o)return 0;
+    memset(out,0,sizeof *out);
+    SDL_strlcpy(out->id,o->id,sizeof out->id);
+    SDL_strlcpy(out->label,o->label,sizeof out->label);
+    strcpy(out->group,"Display");
+    out->type=RECOMP_MOD_OPTION_CHOICE;
+    out->choice_count=o->count;
+    SDL_strlcpy(out->default_value,o->choice(o->first),sizeof out->default_value);
+    SDL_strlcpy(out->value,o->choice(*o->selected),sizeof out->value);
+    return 1;
+}
+static int disc_choice(void* ctx,const char* package,const char* feature,const char* option,int index,RecompLauncherCModChoice* out){
+    const DiscOption* o=disc_option_for(package,feature);
+    if(!out || !o || !option || strcmp(option,o->id) || index<0 || index>=o->count)return 0;
+    memset(out,0,sizeof *out);
+    const char* label=o->choice(index+o->first);
+    SDL_strlcpy(out->value,label,sizeof out->value);
+    SDL_strlcpy(out->label,label,sizeof out->label);
+    return 1;
+}
+static int disc_set_option(void* ctx,const char* package,const char* feature,const char* option,const char* value){
+    const DiscOption* o=disc_option_for(package,feature);
+    if(!o || !option || strcmp(option,o->id) || !value)return 0;
+    for(int i=o->first;i<o->first+o->count;i++)
+        if(!strcmp(value,o->choice(i))){*o->selected=i;return 1;}
+    return 0;
 }
 static int recording_commit(void* ctx,const char* path) {
     return record_input==wii_diagnostics_enabled() || wii_diagnostics_set_enabled(record_input);
 }
 static const char* recording_error(void* ctx){return wii_diagnostics_error();}
 static const RecompLauncherCModProvider disc_mods={
-    .package_count=recording_count,.package_get=recording_get,
-    .feature_count=recording_count,.feature_get=recording_feature,.feature_enable=recording_enable,
+    .package_count=disc_mod_count,.package_get=disc_package,.set_enabled=disc_package_enable,
+    .feature_count=disc_mod_count,.feature_get=disc_feature,.feature_enable=disc_enable,
+    .feature_option_get=disc_option,.feature_choice_get=disc_choice,.feature_set_option=disc_set_option,
     .commit=recording_commit,.last_error=recording_error
 };
 
@@ -177,6 +301,9 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
 #ifdef GC_WII_NATIVE_INTERPOLATION_ABI
         .has_frame_interp=1,.frame_interp_max_fps=60,
 #endif
+#if WIILLR_DISC_ADAPTIVE_VIEW
+        .aspect_labels=view_labels,.num_aspect_labels=SDL_arraysize(view_labels),
+#endif
         .has_supersampling=1,.internal_resolution_labels=resolution_labels,
         .internal_resolution_values=resolution_values,.num_internal_resolutions=SDL_arraysize(resolution_values)
     };
@@ -193,15 +320,21 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
         else force=true;
     }
     if(force || !settings.skip_launcher || !*boot_image) {
+        disc_mods_begin();
         const RecompLauncherCSettings before=settings;
         int action=recomp_launcher_run_window(caption,&settings,&game_info,NULL,boot_image,selected,capacity);
+        product_mod_finish(&game_info,&before);
         if(action!=RECOMP_LAUNCHER_RESULT_LAUNCH)return action;
-        launcher_settings_save(&settings,&before,&game_info);
     }
     if(!*selected || !launch_devices_ready(&game_info))return 2;
     SDL_strlcpy(boot_image,selected,sizeof boot_image);
     const char* hidden=getenv("LNG_TEST_HIDDEN");
     char volume[8];snprintf(volume,sizeof volume,"%d",settings.enable_audio?settings.volume:0);
+#if WIILLR_DEVELOPMENT
+    // Keep scripted preparation silent on the real device. The explicit
+    // paused handoff restores normal output without overriding a hard mute.
+    if(getenv("RECOMP_REVIEW_ENDPOINT_FILE"))strcpy(volume,"0");
+#endif
     active=set_env("WIILLR_WINDOW_TITLE",caption) && set_env("WIILLR_WINDOW",hidden && *hidden=='1'?"0":"1") &&
         set_env("GCN_AUDIO","1") && set_env("GCN_AUDIO_VOLUME",volume);
     return active?0:2;

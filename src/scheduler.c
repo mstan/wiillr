@@ -3,8 +3,10 @@
 #include "wiillr/bluetooth.h"
 #include "wiillr/guest_fault.h"
 #include "cpu/timing.h"
+#include "gc_wii/ppc_clock.h"
 #include "debug/cost_ring.h"
 #include "memory/memory.h"
+#include "gc_wii/fifo_reader.h"
 #include <limits.h>
 #include <stdio.h>
 
@@ -30,15 +32,10 @@ static u64 earlier(u64 a,u64 b) {return a<b?a:b;}
 static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
     WiiMachine* m=user;
     switch(domain) {
-    case GCN_DOMAIN_TIME:
-        /* DEC is signed only for the underflow edge. Its clock is core/12. */
-        return !(m->cpu->spr[22]&0x80000000u)?
-            ((u64)m->cpu->spr[22]+1)*12-m->tb_phase:UINT64_MAX;
     case GCN_DOMAIN_VIDEO:
         return gcn_vi_deadline_distance(&m->vi,cursor);
     case GCN_DOMAIN_GPU:
-        return m->cp.gp_read_enable && gcn_cp_fifo_rw_distance(&m->cp)>=32 &&
-               !gcn_cp_at_breakpoint(&m->cp)?1:WII_MACHINE_POLL_PERIOD;
+        return gcn_cp_read_pending(&m->cp)?1:WII_MACHINE_POLL_PERIOD;
     case GCN_DOMAIN_AUDIO: {
         /* DSP LLE can assert a mailbox IRQ at any instruction. Until a
          * provider offers an exact next-event query, service within one cap. */
@@ -87,35 +84,12 @@ static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
 
 static bool advance_devices(void* user,u32 domain,u64 elapsed,u64 target) {
     WiiMachine* m=user;CPUState* cpu=m->cpu;
-    for(unsigned i=0;i<GCN_DOMAIN_COUNT;++i)if(domain==(1u<<i)) {
-        if(elapsed>m->domain_max_interval[i])m->domain_max_interval[i]=elapsed;
-        const u64 due=m->domains.due[i];
-        if(due!=UINT64_MAX && target>due && target-due>m->domain_max_lateness)
-            m->domain_max_lateness=target-due;
-    }
-    if(domain!=GCN_DOMAIN_TIME &&
-       !gcn_domains_observe(&m->domains,GCN_DOMAIN_TIME,target))return false;
     const unsigned prior=gcn_cost_enter(GCN_COST_TIME);
     bool ok=true;
     switch(domain) {
-    case GCN_DOMAIN_TIME: {
-        const u64 delta=elapsed+m->tb_phase;
-        const u32 ticks=(u32)(delta/12);
-        m->tb_phase=(u32)(delta%12);m->last_cycles=target;
-        cpu->timebase+=ticks;ppc_decrementer_tick(cpu,ticks);
-        break;
-    }
     case GCN_DOMAIN_GPU:
         gcn_cost_enter(GCN_COST_FIFO);
-        while(m->cp.gp_read_enable && gcn_cp_fifo_rw_distance(&m->cp)>=32 &&
-              !gcn_cp_at_breakpoint(&m->cp)) {
-            u32 available;const u32 address=gcn_cp_fifo_read_pointer(&m->cp);
-            const u8* data=gcn_mem_resolve(cpu,address,&available);
-            if(!data || available<32 || !m->gx_fifo || !m->gx_fifo(m->gx_user,data,32)) {
-                ok=false;break;
-            }
-            gcn_cp_gpu_consume_chunk(&m->cp);
-        }
+        ok=wii_machine_consume_fifo(m);
         break;
     case GCN_DOMAIN_VIDEO:
         if(!gcn_domains_observe(&m->domains,GCN_DOMAIN_GPU,target)){ok=false;break;}
@@ -151,17 +125,52 @@ static void service_devices(CPUState* cpu,void* user) {
 }
 static bool advance(void* user,u32 domain,u64 elapsed,u64 target) {
     WiiMachine* m=user;DomainAdvance request={m,domain,elapsed,target,false};
+    for(unsigned i=0;i<GCN_DOMAIN_COUNT;++i)if(domain==(1u<<i)) {
+        if(elapsed>m->domain_max_interval[i])m->domain_max_interval[i]=elapsed;
+        const u64 due=m->domains.due[i];
+        if(due!=UINT64_MAX && target>due && target-due>m->domain_max_lateness)
+            m->domain_max_lateness=target-due;
+    }
+    /* Clock was published before entering the outer device owner. Nested
+     * VI/CP observers must share that timestamp and cannot advance it. */
+    if(target!=m->last_cycles) {
+        fprintf(stderr,"device domain %08x has stale register time at cycle=%llu pc=%08x\n",
+                domain,(unsigned long long)target,m->cpu->pc);
+        return false;
+    }
+    /* The CP has no elapsed-time tick. With no readable chunk there
+     * is no callback, memory access or faulting work. A real consume
+     * always gets its own bus-error scope even inside another observer. */
+    if(domain==GCN_DOMAIN_GPU && !gcn_cp_read_pending(&m->cp)) {
+        ++m->gx_empty_services;
+        return !m->cpu->halted;
+    }
     const bool bus_ok=wii_host_execute(m->cpu,service_devices,&request);
     if(!bus_ok || !request.ok)
         fprintf(stderr,"device domain %08x failed at cycle=%llu pc=%08x\n",domain,(unsigned long long)target,m->cpu->pc);
     return bus_ok && request.ok;
 }
 
+/* Match the GameCube clock owner. Credit one elapsed interval before
+ * device callbacks or explicit register observations, without recursively
+ * dispatching a TIME device inside each audio/GPU/IO/VI owner. The CPU
+ * clock does not move device cursors and never delivers an exception. */
+static bool publish_clock(WiiMachine* m,u64 now) {
+    if(m->domains.failed)return false;
+    if(now==m->last_cycles)return true;
+    if(now<m->last_cycles || m->domains.active)return false;
+    const u64 elapsed=now-m->last_cycles;
+    m->tb_phase=ppc_native_clock_advance(m->cpu,m->tb_phase,elapsed);
+    m->last_cycles=now;
+    ++m->clock_advances;
+    return true;
+}
 static void observe_time(CPUState* cpu,void* user,bool changed) {
-    WiiMachine* m=user;
-    if(changed)gcn_domains_changed(&m->domains,GCN_DOMAIN_TIME);
-    else if(!gcn_domains_observe(&m->domains,GCN_DOMAIN_TIME,cpu->cycles)) {
-        fprintf(stderr,"time-domain observation failed pc=%08x\n",cpu->pc);cpu->halted=true;
+    /* Every TB/DEC write observes the old value first. The deadline is
+     * computed directly from the replacement register and retained phase. */
+    if(!changed && !publish_clock(user,cpu->cycles)) {
+        fprintf(stderr,"clock observation failed pc=%08x\n",cpu->pc);
+        cpu->halted=true;
     }
 }
 #endif
@@ -175,8 +184,7 @@ void wii_machine_scheduler_init(WiiMachine* m,CPUState* cpu) {
     ppc_idle_set_admission(NULL,NULL,NULL);
 #endif
 #if WIILLR_SCHED_DEADLINE
-    if(!gcn_domains_init_mask(&m->domains,cpu->cycles,GCN_DOMAIN_WII_ALL,
-                             advance,domain_deadline,m)) {
+    if(!gcn_domains_init(&m->domains,cpu->cycles,advance,domain_deadline,m)) {
         fprintf(stderr,"device-domain initialization failed pc=%08x\n",cpu->pc);cpu->halted=true;
     }
     ppc_timing_set_observer(cpu,observe_time,m);
@@ -185,12 +193,33 @@ void wii_machine_scheduler_init(WiiMachine* m,CPUState* cpu) {
 #endif
 }
 
+u64 wii_machine_clock_deadline(const WiiMachine* m) {
+    /* The absolute origin is the last register credit, never a later
+     * budget query. An EE-masked expiry remains in the real CPU latch. */
+    const u64 delta=gc_wii_ppc_clock_distance(m->cpu->spr[22],m->tb_phase);
+    return delta>UINT64_MAX-m->last_cycles ? UINT64_MAX : m->last_cycles+delta;
+}
+
 u64 wii_machine_deadline(WiiMachine* m,u64 now) {
 #if WIILLR_SCHED_DEADLINE
-    return now+earlier(WII_MACHINE_POLL_PERIOD,gcn_domains_deadline(&m->domains,now));
+    const u64 devices=gcn_domains_deadline(&m->domains,now);
+    const u64 clock=distance(wii_machine_clock_deadline(m),now);
+    return now+earlier(WII_MACHINE_POLL_PERIOD,earlier(devices,clock));
 #else
     (void)m;return now+64;
 #endif
+}
+
+bool wii_machine_begin_gather(WiiMachine* m,CPUState* cpu) {
+#if WIILLR_SCHED_DEADLINE
+    if(publish_clock(m,cpu->cycles) &&
+       gcn_domains_begin_write(&m->domains,GCN_DOMAIN_GPU,cpu->cycles))return true;
+    fprintf(stderr,"gather observer failed pc=%08x\n",cpu->pc);
+    cpu->halted=true;
+#else
+    (void)m;(void)cpu;
+#endif
+    return false;
 }
 
 void wii_machine_observe_register(WiiMachine* m,CPUState* cpu,u32 physical) {
@@ -199,7 +228,7 @@ void wii_machine_observe_register(WiiMachine* m,CPUState* cpu,u32 physical) {
     u32 mask=0;
     if(p>=0x0c000000u && p<0x0c002000u)mask=GCN_DOMAIN_GPU;
     else if(p>=0x0c002000u && p<0x0c003000u)mask=GCN_DOMAIN_VIDEO;
-    else if(p>=0x0c003000u && p<0x0c004000u)mask=GCN_DOMAIN_WII_ALL;
+    else if(p>=0x0c003000u && p<0x0c004000u)mask=m->domains.enabled;
     else if(p>=0x0c005000u && p<0x0c006000u)mask=GCN_DOMAIN_AUDIO;
     else if(p>=0x0c008000u && p<0x0c008400u)mask=GCN_DOMAIN_GPU;
     else if(p>=0x0d006c00u && p<0x0d007000u)mask=GCN_DOMAIN_AUDIO;
@@ -207,7 +236,8 @@ void wii_machine_observe_register(WiiMachine* m,CPUState* cpu,u32 physical) {
     else if(p>=0x0d000000u && p<0x0d000040u)mask=GCN_DOMAIN_IO;
     else if(p>=0x0d000180u && p<0x0d0001d4u)mask=GCN_DOMAIN_AUDIO;
     if(mask) {
-        if(!gcn_domains_observe(&m->domains,mask,cpu->cycles)) {
+        if(!publish_clock(m,cpu->cycles) ||
+           !gcn_domains_observe(&m->domains,mask,cpu->cycles)) {
             fprintf(stderr,"device-register observation failed pc=%08x address=%08x domains=%08x\n",cpu->pc,physical,mask);
             cpu->halted=true;
         }
@@ -222,7 +252,7 @@ void wii_machine_observe_register(WiiMachine* m,CPUState* cpu,u32 physical) {
 
 bool wii_machine_service_domains(WiiMachine* m,CPUState* cpu) {
 #if WIILLR_SCHED_DEADLINE
-    return gcn_domains_credit(&m->domains,cpu->cycles);
+    return publish_clock(m,cpu->cycles) && gcn_domains_credit(&m->domains,cpu->cycles);
 #else
     (void)m;(void)cpu;return true;
 #endif
