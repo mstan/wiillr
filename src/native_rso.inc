@@ -11,13 +11,16 @@ static bool rso_matches(GcnNativeMachine* m,size_t index,u32 base) {
        r->count!=c->operand_count)return false;
     const u8* file=m->cpu->ram+start;
     const u32 address=base+r->text;
+    /* Loaders can retain the internal relocations or discard them after
+     * linking. In either case validate every resolved instruction below. */
+    const u32 internal_size=dr_native_read_be(file+52,4);
     if(dr_native_read_be(file+8,4)!=r->sections || dr_native_read_be(file+12,4)!=base+0x58 ||
        dr_native_read_be(file+24,4)!=1 || dr_native_read_be(file+28,4)!=r->bss_size ||
        dr_native_read_be(file+32,4)!=(0x01010100u|r->bss) ||
        dr_native_read_be(file+36,4)!=address+r->prolog ||
        dr_native_read_be(file+40,4)!=address+r->epilog ||
        dr_native_read_be(file+44,4)!=address+r->unresolved ||
-       dr_native_read_be(file+52,4)!=0)return false;
+       (internal_size && internal_size!=r->internal_size))return false;
     u32 sections[7]={0};
     for(u32 j=1;j<=r->bss;++j) {
         sections[j]=dr_native_read_be(file+0x58+j*8,4);

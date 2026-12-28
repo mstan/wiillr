@@ -31,7 +31,7 @@ extern const size_t dr_native_dol_code_count;
 #if defined(WIILLR_RSO_CATALOG)
 typedef struct {u32 kind,section,addend;} WiiRsoFixup;
 typedef struct {
-    u32 text,sections,bss_size,bss,prolog,epilog,unresolved,count,offsets[7];
+    u32 text,sections,bss_size,bss,prolog,epilog,unresolved,count,internal_size,offsets[7];
     const WiiRsoFixup* fixups;
 } WiiRso;
 #include WIILLR_RSO_CATALOG

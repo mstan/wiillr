@@ -32,13 +32,13 @@ def fields(values):
     return ','.join(f'0x{x:x}u' for x in values)
 
 
-def emit(data, ident, symbols, tool, output, dol_symbols):
+def emit(data, ident, symbols, tool, output, dol_symbols, location):
     h = struct.unpack_from('>22I', data)
     if h[6]!=1 or h[8]>>8!=0x010101 or h[3]!=0x58 or h[2]<7:
         raise ValueError('Unsupported RSO layout')
     sections = list(table(data,h[3],8*h[2],2))
     text, size = sections[1]
-    if text<h[3]+8*h[2] or text+size>len(data) or (size|text)&3 or not 0<size<0x10000:
+    if text<h[3]+8*h[2] or text+size>len(data) or (size|text)&3 or not 0<size or location+size>0x80000000:
         raise ValueError('Invalid RSO text section')
     bss, = [i for i,(pos,n) in enumerate(sections) if not pos and n]
     if bss!=6:
@@ -82,7 +82,6 @@ def emit(data, ident, symbols, tool, output, dol_symbols):
     if any(pc%4 or pc>=size for pc in starts|pointers):
         raise ValueError('Invalid RSO text target')
     starts = sorted(starts)
-    location = 0x70000000 + ident*0x10000
     output.mkdir(parents=True,exist_ok=True)
     mapping = output/'symbols.txt'
     mapping.write_text(''.join(
@@ -106,6 +105,10 @@ def emit(data, ident, symbols, tool, output, dol_symbols):
         prev = 0
         for at,kind,section,value in sorted(operands):
             if bool(section)==bool(mod):
+                # REL delta fields are 16-bit even for larger RSO objects.
+                while at-prev>0xffff:
+                    record(0xfffc,201)  # R_DOLPHIN_NOP
+                    prev+=0xfffc
                 record(at-prev,kind,section,value)
                 prev = at
         if mod and pointers:
@@ -124,8 +127,8 @@ def emit(data, ident, symbols, tool, output, dol_symbols):
 static const WiiRsoFixup rso_fixups_{ident}[] = {{
 {checks}
 }};
-''', ('{'+fields((text,h[2],h[7],bss,*h[9:12],len(operands)))+
-      ',{'+fields(offsets)+'},rso_fixups_'+str(ident)+'}')
+''', ('{'+fields((text,h[2],h[7],bss,*h[9:12],len(operands),h[13]))+
+      ',{'+fields(offsets)+'},rso_fixups_'+str(ident)+'}'), size
 
 
 def main(product,source,tool,output,dol_symbols):
@@ -140,8 +143,10 @@ def main(product,source,tool,output,dol_symbols):
 
     symbols = {name:sections[sec]+off for name,(sec,off) in exports(read(0)).items() if sec in sections}
     declarations,modules,entries,includes = [],[],[],[]
+    location = 0x70010000
     for i in range(1,len(profile['inputs'])):
-        decl,entry = emit(read(i),i,symbols,tool,output/str(i),dol_symbols)
+        decl,entry,size = emit(read(i),i,symbols,tool,output/str(i),dol_symbols,location)
+        location += (size+0xffff)&~0xffff
         declarations.append(decl)
         modules.append(f'&dr_native_rel_code_{i}')
         entries.append(entry)
