@@ -603,6 +603,10 @@ if(WIILLR_PPC_GENERATED_DIR)
     target_sources(wiillr-native PRIVATE src/launcher.c src/state.cpp src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})
     target_sources(wiillr-native PRIVATE native/package.cpp native/mod_catalog.cpp)
     if(DEFINED _disc_ios)
+      if(WIILLR_DISC_CENTERED_LAYOUTS)
+        set_property(SOURCE src/gx.c APPEND PROPERTY COMPILE_DEFINITIONS
+          "WIILLR_CENTERED_LAYOUTS=\"${WIILLR_DISC_CENTERED_LAYOUTS}\"")
+      endif()
       if(WIILLR_DISC_FRAME_PROJECTION)
         list(JOIN WIILLR_DISC_FRAME_PROJECTION "," _frame_projection)
         set_property(SOURCE src/gx.c APPEND PROPERTY COMPILE_DEFINITIONS

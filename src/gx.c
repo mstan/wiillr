@@ -93,7 +93,35 @@ static struct {
     unsigned width,height;
     float x,y;
     bool pending;
+    size_t layout;
 } fit_view;
+#if defined(WIILLR_CENTERED_LAYOUTS) && WIILLR_GX_NATIVE
+// A title can identify a centered interface by a live name in MEM1.
+static bool apply_layout(WiiGx* gx) {
+    static const struct {u32 address;const char* name;u32 border_vertices;float border_span;} layouts[]={
+#include WIILLR_CENTERED_LAYOUTS
+    };
+    if(gx!=fit_view.owner || !gx->cpu || !gx->cpu->ram)return true;
+    size_t selected=0;
+    for(size_t i=0;i<sizeof layouts/sizeof *layouts;i++) {
+        const u32 at=layouts[i].address-GC_RAM_BASE;
+        const size_t size=strlen(layouts[i].name)+1;
+        if(at<gx->cpu->ram_size && size<=gx->cpu->ram_size-at &&
+           !memcmp(gx->cpu->ram+at,layouts[i].name,size)) {
+            selected=i+1;
+            break;
+        }
+    }
+    if(selected==fit_view.layout)return true;
+    typedef int (*CenterLayout)(int,u32,float);
+    const CenterLayout set=(CenterLayout)wii_gx_extension(gx,"gc_wii_native_gx_center_layout");
+    const u32 vertices=selected ? layouts[selected-1].border_vertices : 0;
+    const float span=selected ? layouts[selected-1].border_span : 1.f;
+    if(!set || !set(selected!=0,vertices,span))return false;
+    fit_view.layout=selected;
+    return true;
+}
+#endif
 /* The SDL resize callback can run inside the renderer. Only queue work
  * here, then apply it on the owner's next field boundary. */
 void wii_gx_fit_extent(const WiiGx* gx,unsigned width,unsigned height) {
@@ -408,6 +436,9 @@ bool wii_gx_tick(WiiGx* g) {
                 players.current_scale=scale;
             }
         }
+#endif
+#if defined(WIILLR_CENTERED_LAYOUTS) && WIILLR_GX_NATIVE
+        if(!apply_layout(g)){fprintf(stderr,"Failed to update Wii layout anchors\n");return false;}
 #endif
         if(!apply_fit(g)) {fprintf(stderr,"Failed to update the Wii scene projection\n");return false;}
         g->scanouts=g->machine->fields;
