@@ -588,14 +588,16 @@ static int run(int argc, char** argv) {
     }
     u32 ios_profile=4;
     if(argc>=3 && !strcmp(argv[argc-2],"--ios-profile")) {
-        if(!strcmp(argv[argc-1],"4"))ios_profile=4;
-        else if(!strcmp(argv[argc-1],"21") && WIILLR_IOS_NATIVE)ios_profile=21;
-        else if(!strcmp(argv[argc-1],"28") && WIILLR_IOS_NATIVE)ios_profile=28;
-        else if(!strcmp(argv[argc-1],"33") && WIILLR_IOS_NATIVE)ios_profile=33;
-        else if(!strcmp(argv[argc-1],"35") && WIILLR_IOS_NATIVE)ios_profile=35;
-        else if(!strcmp(argv[argc-1],"37") && WIILLR_IOS_NATIVE)ios_profile=37;
-        else if(!strcmp(argv[argc-1],"80") && WIILLR_IOS_NATIVE)ios_profile=80;
-        else return 2;
+        const char* arg=argv[argc-1];
+        char* end=NULL;
+        const unsigned long slot=strtoul(arg,&end,10);
+        if(*arg<'1' || *arg>'9' || *end || slot>255 ||
+           (slot!=4 && !WIILLR_IOS_NATIVE) ||
+           !wii_native_ios_profile(UINT64_C(0x100000000)|slot)) {
+            fprintf(stderr,"Unsupported IOS profile: %s\n",arg);
+            return 2;
+        }
+        ios_profile=(u32)slot;
         argc-=2;
     }
     const char *gx_library=NULL,*gx_data=NULL,*gx_cache=NULL;
@@ -604,10 +606,10 @@ static int run(int argc, char** argv) {
     }
     if (argc != 5 && argc != 7 && argc != 8 && argc != 10) {
 #if WIILLR_PPC_STATIC
-        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
+        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|56|80] [--disc IMAGE [COMMON-KEY]]\n");
 #else
         fprintf(stderr, "usage: wiillr-discover ORIGINAL-DOL MAX-STEPS MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID]\n"
-                        "[--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
+                        "[--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|56|80] [--disc IMAGE [COMMON-KEY]]\n"
                         "Discovery only; all guest instructions are interpreted. STOP-PC=0 disables.\n");
 #endif
         return 2;

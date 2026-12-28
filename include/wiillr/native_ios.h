@@ -16,6 +16,7 @@ static inline const WiiNativeIosProfile* wii_native_ios_profile(uint64_t title) 
         {UINT64_C(0x0000000100000021),3608},
         {UINT64_C(0x0000000100000023),3608},
         {UINT64_C(0x0000000100000025),5663},
+        {UINT64_C(0x0000000100000038),5662},
         {UINT64_C(0x0000000100000050),6944},
     };
     for(unsigned i=0;i<sizeof profiles/sizeof *profiles;++i)
