@@ -4,7 +4,7 @@
   "providers": {
     "gc-wii-core": {
       "path": "deps/gc-wii-core",
-      "revision": "3fd3bcae945011ce6ac23b166fe49cffa390c786"
+      "revision": "a59d8c85b811968b529171ba0492aa83045286e2"
     },
     "gc-dsp-core": {
       "path": "deps/gc-wii-core/dsp_lle",
