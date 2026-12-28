@@ -92,8 +92,25 @@ static bool register_span(const WiiDsp* d,u32 offset,unsigned size) {
     return d->engine && (size==2 || size==4) && !(offset&(size-1u)) && offset<=GCN_DSP_SIZE-size;
 }
 
+/* The host task service owns these complete transactions. Its failure is
+ * terminal, not an unmapped guest register that can be tried a second time.
+ * Never admit a CPU write to the DSP-owned side or a mixed control span. */
+static bool task_register(u32 offset,unsigned width,bool writing) {
+#if WIILLR_PACKAGE_DSP_HLE
+    return (offset<8 && (!writing || offset<4)) ||
+           (offset==GCN_DSP_CSR && width==2);
+#else
+    (void)offset;(void)width;(void)writing;
+    return false;
+#endif
+}
+static void task_failure(WiiDsp* d,u32 offset,bool writing) {
+    fprintf(stderr,"DSP host task %s failed at register %04x\n",writing?"write":"read",offset);
+    d->cpu->halted=true;
+}
 bool wii_dsp_native_register(const WiiDsp* d,u32 offset,unsigned width,bool writing) {
     if(!register_span(d,offset,width))return false;
+    if(task_register(offset,width,writing))return true;
     /* Mail/control and ARAM transfer can reject after entering the DSP.
      * Keep the whole operation, including both halves, under its fault
      * guard. The remaining registers have unconditional bus handlers. */
@@ -138,6 +155,11 @@ bool wii_dsp_read(WiiDsp* d, u32 offset, u8 size, u64* value) {
         if(ok)*value=(u32)high<<16 | low;
     }
     gcn_cost_leave(previous);
+    if(!ok && task_register(offset,size,false)) {
+        task_failure(d,offset,false);
+        *value=0;
+        return true;
+    }
     return ok;
 }
 static bool write16(WiiDsp* d, u32 offset, u16 value) {
@@ -173,6 +195,10 @@ bool wii_dsp_write(WiiDsp* d, u32 offset, u8 size, u64 value) {
     const bool ok=size == 2 ? write16(d, offset, (u16)value) :
         write16(d, offset, (u16)(value >> 16)) && write16(d, offset+2, (u16)value);
     gcn_cost_leave(previous);
+    if(!ok && task_register(offset,size,true)) {
+        task_failure(d,offset,true);
+        return true;
+    }
     return ok;
 }
 bool wii_dsp_tick(WiiDsp* d, u32 cpu_cycles,u32 audio_period) {

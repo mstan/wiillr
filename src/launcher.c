@@ -23,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "startup_mods.inc"
+#ifdef WIILLR_DISC_ACTIONS
+#include "motion_input.h"
+#endif
 
 static RecompLauncherCSettings settings;
 static RecompLauncherCSettings default_settings;
@@ -32,6 +35,7 @@ static char config_path[32768],rom_cache_path[32768],boot_image[32768];
 static bool settings_key_held,input_release;
 static bool session_controls_held,session_input_releasing;
 static char launcher_directory[32768];
+const char* wii_state_directory(void){return launcher_directory;}
 static const char* const view_labels[]={"Original 4:3","16:9","21:9","Fit to screen"};
 static const char* const resolution_labels[]={"Original (1x)","2x","3x","4x","8x","16x"};
 static const int resolution_values[]={1,960,1440,1920,3840,7680};
@@ -63,7 +67,10 @@ static bool session_cursor_event(void* user,SDL_Event* event) {
     if(event->type==SDL_EVENT_WINDOW_FOCUS_LOST || event->type==SDL_EVENT_WINDOW_MOUSE_LEAVE ||
        event->type==SDL_EVENT_WINDOW_HIDDEN) {
         SDL_Window* window=SDL_GetWindowFromID(event->window.windowID);
-        if(window && !strcmp(SDL_GetWindowTitle(window),game_caption(user)))session_cursor(false);
+        if(window && !strcmp(SDL_GetWindowTitle(window),game_caption(user))) {
+            if(event->type!=SDL_EVENT_WINDOW_MOUSE_LEAVE)wii_gx_release_host_pointer(user);
+            session_cursor(false);
+        }
     }
     return true;
 }
@@ -71,7 +78,10 @@ static void session_stop(void* user) {
     if(cursor_owner==user) {
         SDL_RemoveEventWatch(session_cursor_event,user);cursor_owner=NULL;
     }
-    session_cursor(false);wii_launcher_input_stop(user);
+    session_cursor(false);
+    /* Restore a routed speaker while SDL still owns its gamepad handle. */
+    for(unsigned i=0;i<4;++i)wii_audio_remote_pad(i,0);
+    wii_launcher_input_stop(user);
     wii_launcher_peripherals_unbind();
 }
 
@@ -86,13 +96,26 @@ static bool set_env(const char* name,const char* value) {
 static void load_settings(RecompLauncherCGameInfo* game) {
     memset(&settings,0,sizeof settings);
     settings.window_scale=2;settings.enable_audio=1;settings.audio_freq=32000;
-    settings.volume=100;settings.player_src[0]=1;
+    settings.volume=100;settings.player_src[0]=1;settings.wii_remote_audio_fallback=1;
     settings.aspect_index=(product_default_fit(game) || view_supported())?3:0;
     settings.internal_resolution=1;
     if(SDL_InitSubSystem(SDL_INIT_GAMEPAD) && SDL_HasGamepad())settings.player_src[0]=2;
     wii_launcher_input_defaults(&settings);
     default_settings=settings;game->default_settings=&default_settings;
     launcher_settings_load(&settings,game);
+    /* A saved conflict must also be recoverable when startup skips the UI. */
+    if(settings.skip_launcher && game->peripherals && game->peripheral_apply) {
+        for(int p=0;p<game->num_players && p<4;p++)if(settings.player_src[p]==1) {
+            for(int i=0;i<game->num_peripherals;i++) {
+                RecompLauncherCPeripheral* slot=&game->peripherals[i];
+                if(slot->keyboard_kind<=0 || slot->config.kind!=slot->keyboard_kind)continue;
+                RecompLauncherCPeripheralConfig off={.read_only=1};
+                if(game->peripheral_apply(game->peripheral_ctx,i,&off,slot->error,sizeof slot->error))
+                    slot->config=off;
+                else settings.skip_launcher=0;
+            }
+        }
+    }
     recomp_launcher_set_preserve_sdl(1);
 }
 static bool launch_devices_ready(const RecompLauncherCGameInfo* game) {
@@ -249,7 +272,7 @@ static bool session_review(void* user,bool visible,u32 volume) {
     wii_pacing_reset(&gx->machine->pacing);return true;
 }
 static bool session_settings_window(void* user) {
-    WiiGx* gx=user;session_cursor(false);
+    WiiGx* gx=user;wii_gx_release_host_pointer(gx);session_cursor(false);
     /* This callback runs between fields on the simulation/graphics owner.
      * The shared in-session launcher freezes that owner until RESUME. */
     if(!gx->api->drain()) {gx->cpu->halted=true;return false;}
@@ -265,6 +288,7 @@ static bool session_settings_window(void* user) {
     product_mod_finish(&in_session,&before);
     if(gl_context && !SDL_GL_MakeCurrent(gl_window,gl_context))gx->cpu->halted=true;
     if(action==RECOMP_LAUNCHER_RESULT_UNAVAILABLE)return false;
+    for(unsigned i=0;i<4;++i)wii_audio_remote_pad(i,0);
     wii_launcher_input_reset();
     char volume[8];snprintf(volume,sizeof volume,"%d",settings.enable_audio?settings.volume:0);
     if(!set_env("GCN_AUDIO_VOLUME",volume) ||
@@ -291,12 +315,18 @@ static void session_input(void* user,GcnllrPad* pad) {
     SDL_Window* focus=SDL_GetKeyboardFocus();
     const bool focused=focus && !strcmp(SDL_GetWindowTitle(focus),game_caption(gx));
     int count=0;const bool* keys=SDL_GetKeyboardState(&count);
-    const bool pressed=product_active(gx) && focused &&
+    bool pressed=product_active(gx) && focused &&
         keys && count>SDL_SCANCODE_F1 && keys[SDL_SCANCODE_F1];
+    static bool held_state;
+    const int request=focused && product_active(gx) && keys && count>SDL_SCANCODE_F9 ?
+        (keys[SDL_SCANCODE_F5]?1:keys[SDL_SCANCODE_F9]?2:0):0;
+    if(request && !held_state && !gx->scripted_input)gx->state_request=request;
+    held_state=request!=0;
     const bool open=pressed && !settings_key_held;
     settings_key_held=pressed;
     if(open)(void)session_settings(gx);
     wii_launcher_input_poll(&settings,pad);
+    wii_audio_remote_pad(0,!gx->scripted_input && settings.player_src[0]==2?wii_launcher_input_gamepad(0):0);
     const bool controls_held=pressed || pad->buttons || pad->stick_x!=128 ||
         pad->stick_y!=128 || pad->substick_x!=128 || pad->substick_y!=128 ||
         wii_launcher_input_held_actions() || (focused && SDL_GetMouseState(NULL,NULL));
@@ -307,10 +337,14 @@ static void session_input(void* user,GcnllrPad* pad) {
         memset(pad,0,sizeof *pad);
         pad->stick_x=pad->stick_y=pad->substick_x=pad->substick_y=128;
     }
+#if defined(WIILLR_DISC_ACTIONS) && !WIILLR_DISC_ABSOLUTE_POINTER
+    session_cursor(wii_motion_captured() && focused && !input_release && !gx->scripted_input);
+#else
     SDL_Window* mouse=SDL_GetMouseFocus();
     session_cursor(product_pointing(gx) && focused && mouse &&
         !strcmp(SDL_GetWindowTitle(mouse),game_caption(gx)) &&
         gx->input.pointing && !input_release && !gx->scripted_input);
+#endif
     product_host_actions(product_renderer_active(gx) && !gx->scripted_input && !input_release &&
         !(pad->buttons&0x10)?wii_launcher_input_held_actions():0);
 }
@@ -323,6 +357,8 @@ static unsigned session_player_input(void* user,unsigned player,GcnllrPad* pad) 
         releasing=session_input_releasing;held=session_controls_held;
     } else {
         const unsigned flags=wii_launcher_input_poll_player(&settings,player,pad);
+        wii_audio_remote_pad(player,!gx->scripted_input && settings.player_src[player]==2?
+                             wii_launcher_input_gamepad(player):0);
         held=held || pad->buttons || pad->stick_x!=128 || pad->stick_y!=128 ||
               pad->substick_x!=128 || pad->substick_y!=128;
         if(player==3) {
@@ -376,7 +412,36 @@ static bool window_interpolation(WiiGx* gx,SDL_Window* window) {
 #endif
 }
 
+#ifdef WIILLR_DISC_ACTIONS
+static void session_motion(WiiGx* gx,WiiBluetoothInput* remote,const GcWiiNativePoll* status,bool focused) {
+    /* Track relative strokes on the assigned pad only. Lifting a finger
+     * leaves the IR cursor where the stick and touch surface put it. */
+    static SDL_JoystickID tracking;
+    static float last_x,last_y;
+    const SDL_JoystickID id=focused && settings.player_src[0]==2?wii_launcher_input_gamepad(0):0;
+    SDL_Gamepad* pad=id?SDL_GetGamepadFromID(id):NULL;
+    bool down=false;float tx,ty;
+    if(pad && SDL_GetNumGamepadTouchpads(pad)>0 &&
+       SDL_GetGamepadTouchpadFinger(pad,0,0,&down,&tx,&ty,NULL) && down) {
+        if(tracking==id) {
+            const WiiPointerCamera tl=wii_gx_mouse_camera(gx,0,0),br=wii_gx_mouse_camera(gx,65535,65535);
+            const float px=remote->pointer_x+(tx-last_x)*((int)br.x-tl.x);
+            const float py=remote->pointer_y+(ty-last_y)*((int)br.y-tl.y);
+            remote->pointer_x=(uint16_t)(SDL_clamp(px,br.x,tl.x)+0.5f);
+            remote->pointer_y=(uint16_t)(SDL_clamp(py,tl.y,br.y)+0.5f);
+        }
+        last_x=tx;last_y=ty;tracking=id;
+    } else tracking=0;
+    uint16_t x=status->pointer.x,y=status->pointer.y;
+    if(wii_motion_apply(remote,gx->cpu,settings.player_src[0]==1,focused,
+                        wii_launcher_input_motion_slots(),&x,&y,status->pointer.valid)) {
+        const WiiPointerCamera point=wii_gx_mouse_camera(gx,x,y);
+        remote->pointing=true;remote->pointer_x=point.x;remote->pointer_y=point.y;
+    }
+}
+#endif
 static bool launcher_window(WiiGx* gx) {
+    wii_audio_remote_fallback(settings.wii_remote_audio_fallback!=0);
     static SDL_WindowID applied_window;
     static int applied_scale,applied_fullscreen,applied_view;
     const bool renderer=product_renderer_active(gx);
@@ -420,6 +485,13 @@ static bool launcher_window(WiiGx* gx) {
     gx->host_review=renderer || pointing?session_review:NULL;
     gx->host_input_stop=session_stop;
     if(!wii_gx_set_player_input(gx,session_player_input,gx))return false;
+#ifdef WIILLR_DISC_ACTIONS
+    /* The common binding copies the initial extension to every Remote.
+     * Only P1 uses the disc action map. Leave the other Remotes' Minus
+     * button and pointer independent of P1's Nunchuk. */
+    gx->input.nunchuk=wii_nunchuk_neutral();
+    if(!wii_gx_set_motion_input(gx,session_motion,wii_motion_release,wii_motion_frame_scale))return false;
+#endif
     if(!wii_launcher_peripherals_bind(&gx->machine->ios))return false;
     if(pointing && cursor_owner!=gx) {
         if(cursor_owner)SDL_RemoveEventWatch(session_cursor_event,cursor_owner);

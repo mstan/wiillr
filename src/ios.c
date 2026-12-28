@@ -154,6 +154,18 @@ static u8* ios_memory(CPUState* cpu,u32 address,u32* available) {
     return gcn_mem_resolve(cpu,address,available);
 }
 
+/* Host file I/O cannot resolve guest page guards. Stage reads outside guest
+ * RAM and publish only bytes actually returned, with normal bus semantics. */
+static s32 read_to_guest(WiiFs* fs,CPUState* cpu,u32 handle,u32 address,u32 size,
+                         s32 (*read_file)(WiiFs*,u32,u8*,u32)) {
+    u8* buffer=malloc(size ? size : 1);
+    if(!buffer)return -22;
+    const s32 count=read_file(fs,handle,buffer,size);
+    for(s32 i=0;i<count;i++)mem_write8_cia(cpu,address+(u32)i,buffer[i],cpu->pc);
+    free(buffer);
+    return count;
+}
+
 static void report_es_refusal(WiiIosNative* ios,CPUState* cpu) {
     u32 available;
     const u8* request=ios_memory(cpu,ios->message,&available);
@@ -922,9 +934,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
                 const u32 output=read_be32(vectors+8),size=read_be32(vectors+12);
                 u8* data=size?ios_memory(cpu,output,&available):NULL;
                 if(size && (!data || available<size))return 1;
-                ios->result=wii_es_content_read(ios->fs,args[0],data,size);
-                if(ios->result>0)for(u32 n=0;n<(u32)ios->result;n++)
-                    mem_write8_cia(cpu,output+n,data[n],cpu->pc);
+                ios->result=read_to_guest(ios->fs,cpu,args[0],output,size,wii_es_content_read);
             }
             return 1;
         }
@@ -1015,10 +1025,9 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             const u32 size=read_be32(request+16),address=read_be32(request+12);
             u8* data=ios_memory(cpu,address,&available);
             if(size && (!data || available<size)) {ios->result=-101;return 1;}
-            ios->result=ios->command==3 ? wii_fs_read(ios->fs,ios->fs_handles[fd],data,size):
+            ios->result=ios->command==3 ?
+                read_to_guest(ios->fs,cpu,ios->fs_handles[fd],address,size,wii_fs_read):
                 wii_fs_write(ios->fs,ios->fs_handles[fd],data,size);
-            if(ios->command==3 && ios->result>0)
-                for(u32 n=0;n<(u32)ios->result;n++)mem_write8_cia(cpu,address+n,data[n],cpu->pc);
             return 1;
         }
         if(ios->descriptors[fd]==5 && ios->command==5) {
@@ -1204,4 +1213,25 @@ bool wii_ios_native_tick(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
     const bool bus_ok=wii_host_execute(cpu,tick_host,&request);
     if(!bus_ok)fprintf(stderr,"native IOS device bus error while servicing a reply\n");
     return bus_ok && request.ok;
+}
+
+#include "state.h"
+bool wii_state_queue(WiiIosNative* ios,WiiStateQueue* state,bool load) {
+    lock_requests();
+    IpcRequests* q=keyboard_requests(ios);
+    bool ok=q && state->count<=64;
+    if(ok && load) {
+        q->head=0;q->count=state->count;q->sd_event_kind=state->sd_event;
+        for(unsigned i=0;i<q->count;++i)q->values[i]=(IpcRequest){state->messages[i],state->ready[i]};
+    } else if(ok) {
+        state->count=q->count;state->sd_event=q->sd_event_kind;
+        for(unsigned i=0;i<q->count;++i) {
+            IpcRequest r=q->values[(q->head+i)%64];state->messages[i]=r.message;state->ready[i]=r.ready_at;
+        }
+    }
+    unlock_requests();return ok;
+}
+WiiBluetooth* wii_state_remote(WiiIosNative* ios,CPUState* cpu) {
+    const WiiBluetoothStore store={ios->fs,wii_fs_bt_read,wii_fs_bt_write};
+    return wii_bluetooth_create(cpu,ios->gpio_out,ios->fs?&store:NULL);
 }

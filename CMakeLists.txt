@@ -155,7 +155,7 @@ add_subdirectory(${WIILLR_CORE_SOURCE_DIR} machine-reference)
 include(${WIILLR_CORE_SOURCE_DIR}/dsp_lle/native/CMakeLists.txt)
 set(WIILLR_DSP "hle" CACHE STRING "Build-selected DSP engine")
 set(WIILLR_DSP_CATALOG "" CACHE PATH "Private static DSP catalog")
-set_property(SOURCE src/discover.c native/package.cpp tests/test_package.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE src/discover.c src/dsp.c native/package.cpp tests/test_package.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WIILLR_PACKAGE_DSP_HLE=$<STREQUAL:${WIILLR_DSP},hle>)
 if(WIILLR_DSP STREQUAL "hle")
   include(cmake/DspHle.cmake)
@@ -186,6 +186,7 @@ add_library(wii_boot STATIC src/boot.c src/dol.c src/machine.c src/dsp.c src/ios
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
   ${_wiillr_control_source} src/pacing.cpp src/review_hook.cpp
   src/audio_host.cpp
+  src/remote_speaker.cpp
   ${WIILLR_CORE_SOURCE_DIR}/src/pi.c ${WIILLR_CORE_SOURCE_DIR}/src/mi.c ${WIILLR_CORE_SOURCE_DIR}/src/vi.c
   ${WIILLR_CORE_SOURCE_DIR}/src/ai.c ${WIILLR_CORE_SOURCE_DIR}/src/exi.c
   ${WIILLR_CORE_SOURCE_DIR}/src/cp.c ${WIILLR_CORE_SOURCE_DIR}/src/pe.c ${WIILLR_CORE_SOURCE_DIR}/src/gp.c
@@ -203,7 +204,7 @@ target_link_libraries(wii_boot PRIVATE Threads::Threads wii_peripherals wii_aes1
 target_link_libraries(wii_boot PUBLIC wii_disc)
 target_link_libraries(wii_boot PUBLIC wii_presentation PRIVATE recomp-audio::core)
 if(TARGET SDL3::SDL3)
-  set_property(SOURCE src/audio_host.cpp APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_HOST_AUDIO_SDL3=1)
+  set_property(SOURCE src/audio_host.cpp src/remote_speaker.cpp APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_HOST_AUDIO_SDL3=1)
   target_link_libraries(wii_boot PRIVATE SDL3::SDL3)
 else()
   message(STATUS "SDL3 not found: this build counts and captures guest PCM without host audio output")
@@ -327,7 +328,11 @@ if(GCN_COST_RING AND WIILLR_PAGE_COST)
   set_property(SOURCE src/control.cpp src/native.c APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_PAGE_COST=1)
 endif()
 target_compile_definitions(wii_boot PRIVATE GCN_COST_RING_ENABLED=$<BOOL:${GCN_COST_RING}>)
-target_compile_definitions(wii_boot PUBLIC WIILLR_DEVELOPMENT=$<BOOL:${WIILLR_DEVELOPMENT}>)
+# Development listeners belong to the host. The generated guest pages
+# use the same ABI in both builds. Keep their compile commands identical
+# when switching between the normal executable and inspection tools.
+target_compile_definitions(wii_boot PUBLIC
+  "WIILLR_DEVELOPMENT=$<IF:$<STREQUAL:$<TARGET_PROPERTY:NAME>,wii_ppc_catalog>,0,$<BOOL:${WIILLR_DEVELOPMENT}>>")
 set(WIILLR_MMIO "table" CACHE STRING "Wii register dispatch: table or chain")
 set_property(CACHE WIILLR_MMIO PROPERTY STRINGS table chain)
 if(NOT WIILLR_MMIO MATCHES "^(table|chain)$")
@@ -381,7 +386,7 @@ if(WIILLR_GX STREQUAL "software")
 endif()
 target_link_libraries(wii_boot PRIVATE ${CMAKE_DL_LIBS})
 if(WIN32)
-  target_link_libraries(wii_boot PRIVATE ws2_32 ole32 uuid avrt)
+  target_link_libraries(wii_boot PRIVATE ws2_32 ole32 uuid avrt cfgmgr32)
 endif()
 target_include_directories(wii_boot PUBLIC include)
 target_link_libraries(wii_boot PUBLIC gcn_runtime_core)
@@ -595,11 +600,26 @@ if(WIILLR_PPC_GENERATED_DIR)
     set(RECOMP_UI_ROOT "${WIILLR_UI_SOURCE_DIR}")
     include(${WIILLR_UI_SOURCE_DIR}/recomp_ui.cmake)
     set_property(SOURCE src/launcher.c APPEND PROPERTY COMPILE_DEFINITIONS "WIILLR_LAUNCHER_POLICY=\"${WIILLR_LAUNCHER_POLICY}\"")
-    target_sources(wiillr-native PRIVATE src/launcher.c src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})
+    target_sources(wiillr-native PRIVATE src/launcher.c src/state.cpp src/launcher_input.c src/launcher_peripherals.c ${WIILLR_PRODUCT_LAUNCHER_SOURCES})
     target_sources(wiillr-native PRIVATE native/package.cpp native/mod_catalog.cpp)
     if(DEFINED _disc_ios)
+      if(WIILLR_DISC_FRAME_PROJECTION)
+        list(JOIN WIILLR_DISC_FRAME_PROJECTION "," _frame_projection)
+        set_property(SOURCE src/gx.c APPEND PROPERTY COMPILE_DEFINITIONS
+          "WIILLR_FRAME_PROJECTION=${_frame_projection}")
+      endif()
+      if(WIILLR_DISC_ARENA_SCANOUT)
+        list(JOIN WIILLR_DISC_ARENA_SCANOUT "," _arena_scanout)
+        set_property(SOURCE src/discover.c APPEND PROPERTY COMPILE_DEFINITIONS
+          "WIILLR_ARENA_SCANOUT=${_arena_scanout}")
+      endif()
       target_include_directories(wiillr-native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
       target_compile_definitions(wiillr-native PRIVATE WIILLR_DISC_PRODUCT=1 WIILLR_UPRIGHT_REMOTE=1 WIILLR_GAME_PACKAGE_IOS=${_disc_ios})
+      if(WIILLR_DISC_ACTIONS)
+        target_sources(wiillr-native PRIVATE src/motion_input.cpp)
+        target_include_directories(wiillr-native PRIVATE "${WIILLR_CORE_SOURCE_DIR}/native/gx")
+        target_compile_definitions(wiillr-native PRIVATE "WIILLR_DISC_ACTIONS=\"${WIILLR_DISC_ACTIONS}\"")
+      endif()
     endif()
     add_subdirectory("${WIILLR_MOD_SOURCE_DIR}" shared-mods)
     target_link_libraries(wiillr-native PRIVATE SDL3::SDL3 wii_wad wii_nand_setup recomp-persistence-core::core recomp-input::core

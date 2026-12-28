@@ -19,9 +19,13 @@ GcnllrPad wii_launcher_input_map(const RecompLauncherCSettings*,const WiiLaunche
 GcnllrPad wii_launcher_input_map_player(const RecompLauncherCSettings*,const WiiLauncherInput*,unsigned player);
 unsigned wii_launcher_input_actions(const RecompLauncherCSettings*,const WiiLauncherInput*);
 unsigned wii_launcher_input_held_actions(void);
+#ifdef WIILLR_DISC_ACTIONS
+uint32_t wii_launcher_input_motion_slots(void);
+#endif
 void wii_launcher_input_poll(void*,GcnllrPad*);
 unsigned wii_launcher_input_poll_player(void*,unsigned player,GcnllrPad*);
 unsigned wii_launcher_input_player_flags(unsigned player);
+uint32_t wii_launcher_input_gamepad(unsigned player);
 void wii_launcher_input_stop(void*);
 void wii_launcher_input_reset(void);
 #endif

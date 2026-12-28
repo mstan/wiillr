@@ -28,10 +28,33 @@ extern const size_t dr_native_dol_count;
 extern const u32 dr_native_thread_load_rfi;
 extern const DrNativeCodeSection dr_native_dol_code[];
 extern const size_t dr_native_dol_code_count;
-/* Wii executable overlays are bound by the page catalog, never as a
- * guessed REL. Uncatalogued destinations return to that owner. */
+#if defined(WIILLR_RSO_CATALOG)
+typedef struct {u32 kind,section,addend;} WiiRsoFixup;
+typedef struct {
+    u32 text,sections,bss_size,bss,prolog,epilog,unresolved,count,offsets[7];
+    const WiiRsoFixup* fixups;
+} WiiRso;
+#include WIILLR_RSO_CATALOG
+#define RSO_COUNT (sizeof rso_catalog/sizeof *rso_catalog)
+static const size_t dr_native_rel_code_count=RSO_COUNT;
+typedef struct {u32 calls,returns,caller,services,checked;} WiiRsoSample;
+typedef struct {
+    u32 pc,lr,sp;
+    const void *thread,*irq;
+    u64 service;
+    WiiRsoSample* sample;
+} WiiRsoTrace;
+typedef struct {
+    u32 base,repair;
+#if WIILLR_DEVELOPMENT
+    u32 links;
+    WiiRsoSample* samples;
+#endif
+} WiiRsoLive;
+#else
 static const DrNativeRelCode* const* const dr_native_rel_codes=NULL;
 static const size_t dr_native_rel_code_count=0;
+#endif
 extern const u8* dr_native_mem1_read_span(const DrNativeCpu*,u32,unsigned);
 
 #define GCN_DEV(statement) do {} while(0)
@@ -62,8 +85,17 @@ typedef struct {
     bool observed;
     u32 observed_pc;
     struct {u8* base;} function_memory;
-    struct {u64 skipped,no_thread,task_checks,task_skipped;} function_idle;
-    bool task_bound;
+    struct {u64 skipped,no_thread,task_checks,task_skipped,frame_checks,frame_skipped;} function_idle;
+    bool task_bound,frame_bound;
+#if defined(WIILLR_JUT_PROFILE)
+    struct {bool bound,solid,frustum;u32 caller_sp,header,bytes,page,heap,capacity,reported;} jut;
+#endif
+#if defined(WIILLR_RSO_CATALOG)
+    WiiRsoLive rso[RSO_COUNT];
+#if WIILLR_DEVELOPMENT
+    WiiRsoTrace rso_trace[192];
+#endif
+#endif
     u32* function_enter_pages;
     size_t function_invalid_entries;
     u8 function_vectors;
@@ -124,6 +156,10 @@ static bool host_write_ram(GcnNativeMachine* m,u32 offset,const u8* bytes,u32 si
 }
 
 #include "gc_wii/execution/registers.inc"
+#if defined(WIILLR_RSO_CATALOG)
+static DrNativeFunction rso_start(GcnNativeMachine*,u32);
+#define GC_WII_TRY_MODULE rso_start
+#endif
 #include "gc_wii/execution/dispatch.inc"
 #include "gc_wii/execution/digest.inc"
 #include "gc_wii/execution/vectors.inc"
@@ -134,11 +170,25 @@ static void function_enter_page(GcnNativeMachine* m,u32 address) {
     const u32 page=(address-GC_RAM_BASE)>>12;
     m->function_enter_pages[page>>5]|=1u<<(page&31u);
 }
+#if defined(WIILLR_RSO_CATALOG)
+#include "native_rso.inc"
+#endif
 #include "gc_wii/execution/refresh_dol.inc"
 #include "gc_wii/execution/check_code.inc"
+#if WIILLR_DEVELOPMENT
+#include "native_probe.inc"
+#endif
 
-#if defined(WIILLR_TASK_POLL_DATA)
 static bool function_poll_readable(GcnNativeMachine*,u32);
+#if defined(WIILLR_JUT_PROFILE)
+#include "native_jut.inc"
+#endif
+#if defined(WIILLR_FRAME_WAIT_DATA)
+static u64 machine_device_deadline(GcnNativeMachine*);
+static void function_service(DrNativeCpu*,u32);
+#include "native_frame_wait.inc"
+#endif
+#if defined(WIILLR_TASK_POLL_DATA)
 #include "gc_wii/execution/task_poll.inc"
 static const GcnTaskPoll task_poll={WIILLR_TASK_POLL_DATA};
 #endif
@@ -167,29 +217,106 @@ static void function_refresh_entries(GcnNativeMachine* m) {
 #endif
     m->function_cpu.enter_pages=m->function_enter_pages;
     m->function_cpu.enter=m->function_invalid_entries ? function_enter : NULL;
+#if defined(WIILLR_RSO_CATALOG)
+    rso_refresh(m);
+#endif
+#if defined(WIILLR_JUT_PROFILE)
+    m->jut.frustum=jut.frustum.reg>=14 && jut.frustum.reg<32 &&
+        jut_view_matches(m,jut.frustum.owner,jut.frustum.owner_hash) &&
+        jut_view_matches(m,jut.frustum.callee,jut.frustum.callee_hash);
+    if(m->jut.frustum) {
+        function_enter_page(m,jut.frustum.callee);
+        m->function_cpu.enter=function_enter;
+    }
+    m->jut.bound=jut_verified(m);
+    if(m->jut.bound) {
+        function_enter_page(m,jut.constructor);
+        function_enter_page(m,jut.exp_alloc);
+        function_enter_page(m,jut.solid_alloc);
+        function_enter_page(m,jut.store_image);
+        m->function_cpu.enter=function_enter;
+    }
+#endif
+#if defined(WIILLR_FRAME_WAIT_DATA)
+    m->frame_bound=frame_wait_bound(m);
+    if(m->frame_bound) {
+        function_enter_page(m,frame_wait.yield_pc);
+        m->function_cpu.enter=function_enter;
+    }
+#endif
+#if WIILLR_DEVELOPMENT
+    probe_refresh(m);
+#endif
 }
 static void function_enter(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
     const u32 offset=(pc&~0x40000000u)-GC_RAM_BASE;
     if(m->function_code_dirty || offset>=m->cpu->ram_size ||
        !m->function_entries[offset>>2])function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+#if WIILLR_DEVELOPMENT
+    probe_entry(m,native,pc);
+#endif
+#if defined(WIILLR_RSO_CATALOG)
+    if(!native->continue_pc)rso_check_exit(m,native,pc);
+#endif
+#if defined(WIILLR_JUT_PROFILE)
+    // Widen the horizontal clipping planes only. The renderer already
+    // expands the projection, and the ordinary camera must not change.
+    if(m->jut.frustum && !native->continue_pc && pc==jut.frustum.callee && native->lr==jut.frustum.link) {
+        const float width=wii_gx_visible_width(m->machine->gx_user);
+        if(width>1.f) {
+            DrNativeFloat* aspect=&native->nonvolatile_fpr[jut.frustum.reg-14];
+            aspect->lane[0]=(float)(aspect->lane[0]*width);
+#if WIILLR_DEVELOPMENT
+            static bool reported;
+            if(!reported){fprintf(stderr,"view: clipping aspect %.4f\n",aspect->lane[0]);reported=true;}
+#endif
+        }
+    }
+    if(m->jut.bound && !native->continue_pc)jut_entry(m,native,pc);
+#endif
+#if defined(WIILLR_FRAME_WAIT_DATA)
+    /* Bring the generated service boundary forward. It can safely
+     * return a resume token, unlike an entry notification. */
+    if(pc==frame_wait.yield_pc && native->lr==frame_wait.return_pc && !native->continue_pc) {
+        ++m->function_idle.frame_checks;
+        if(native->work<native->deadline && frame_wait_eligible(native))native->deadline=native->work;
+    }
+#endif
 }
+
+static void function_dirty(GcnNativeMachine* m) {
+    if(m->function_code_dirty)return;
+    ++m->withdrawals;
+    m->function_code_dirty=true;
+    m->function_cpu.enter_pages=NULL;
+    m->function_cpu.enter=function_enter;
+    m->function_cpu.deadline=0;
+}
+
+#if defined(WIILLR_RSO_CATALOG)
+static void function_module_write(u32 offset,u32 size) {
+    GcnNativeMachine* m=&runtime;
+    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,true))
+        function_dirty(m);
+}
+#endif
 
 static void function_invalidate(u32 address,u32 size) {
     GcnNativeMachine* m=&runtime;
     if(!m->function_entries || !size)return;
     const u32 offset=address&0x3fffffffu;
     if(offset<0xd00u)m->function_vectors=0;
-    if(m->function_code_dirty || offset>=GC_MAIN_RAM_SIZE)return;
+    if(offset>=GC_MAIN_RAM_SIZE)return;
+#if defined(WIILLR_RSO_CATALOG)
+    function_module_write(offset,size);
+#endif
+    if(m->function_code_dirty)return;
     for(size_t i=0;i<dr_native_dol_code_count;++i) {
         const DrNativeCodeSection* s=dr_native_dol_code+i;
         const u32 begin=s->address-GC_RAM_BASE;
         if((u64)offset+size<=begin || offset>=begin+s->size)continue;
-        ++m->withdrawals;
-        m->function_code_dirty=true;
-        m->function_cpu.enter_pages=NULL;
-        m->function_cpu.enter=function_enter;
-        m->function_cpu.deadline=0;
+        function_dirty(m);
         return;
     }
 }
@@ -343,6 +470,12 @@ static void function_service_generated(DrNativeCpu* native,u32 pc) {
     GcnNativeMachine* m=native->host;
     ++m->function_generated_services;
     function_service(native,pc);
+#if defined(WIILLR_FRAME_WAIT_DATA)
+    if(pc==frame_wait.yield_pc && native->lr==frame_wait.return_pc) {
+        frame_wait_service(native,pc);
+        return;
+    }
+#endif
     if(m->machine->idle_memory_serial && !native->resume &&
        (m->cpu->msr&PPC_MSR_EE)) {
         const u64 before=m->function_idle.skipped;
@@ -374,6 +507,9 @@ static bool function_admit(DrNativeCpu* native,u32 ea,unsigned bytes,bool writin
             const u32 offset=ea&0x3fffffffu;
             if((gcn_native_store_pages[offset>>12] |
                 gcn_native_store_pages[(offset+bytes-1u)>>12])&GCN_NATIVE_STORE_OBSERVED) {
+#if defined(WIILLR_RSO_CATALOG)
+                if(rso_written(m,offset,bytes,false))return false;
+#endif
                 for(size_t i=0;i<dr_native_dol_code_count;++i) {
                     const DrNativeCodeSection* section=dr_native_dol_code+i;
                     const u32 begin=section->address-GC_RAM_BASE;
@@ -457,8 +593,8 @@ static void function_write(DrNativeCpu* native,u32 ea,unsigned width,u32 value) 
 
 /* As in gcnllr's function_gather, this is the typed observer for a first
  * word, a completed burst or an elapsed deadline. The shared CPU handles
- * private middle stores. Wii still publishes to real RAM and advances CP
- * at its scheduled timestamp. Never flatten a real renderer bus scope. */
+ * private middle stores. A linked FIFO can publish the original RAM block
+ * and transfer command ownership without scheduling a second RAM read. */
 static void function_gather(DrNativeCpu* native,u32 ea,unsigned width,u32 value) {
     GcnNativeMachine* m=native->host;
     WiiMachine* machine=m->machine;
@@ -470,6 +606,22 @@ static void function_gather(DrNativeCpu* native,u32 ea,unsigned width,u32 value)
        (ea&0x3fffffffu)-0x0c008000u>GCN_GP_SIZE-width ||
        (width==4 && value==0x45000002u)) {
         function_write(native,ea,width,value);
+        return;
+    }
+    /* Like the GameCube owner, publish time when starting GPU work.
+     * A linked stream already has an armed service deadline. Ordinary
+     * producer stores inside that interval need no device turn. */
+    if(machine->gx_stream.size && machine->gx_stream.size<sizeof(machine->gx_stream.data) &&
+       machine->gp.stream && native->work<native->deadline &&
+       machine->cp.gp_link_enable && machine->cp.gp_read_enable && !gcn_cp_at_breakpoint(&machine->cp) &&
+       !gcn_cp_fifo_rw_distance(&machine->cp) &&
+       gcn_cp_fifo_read_pointer(&machine->cp)==machine->pi.reg[GCN_PI_FIFO_WPTR>>2]) {
+        const bool burst=machine->gp.count+width>=GCN_GP_GATHER_SIZE;
+        ++machine->mmio_writes;
+        ++machine->gx_typed_writes;
+        wii_machine_gather_write(machine,cpu,ea,value,(u8)width);
+        if(burst)++machine->gx_typed_bursts;
+        if(cpu->halted || !gcn_native_irq_quiet(&m->irqs,cpu))native->deadline=native->work;
         return;
     }
     function_clock_commit(m,NATIVE_TIME_MEMORY);
@@ -573,6 +725,9 @@ static u32 function_checked_step(GcnNativeMachine* m,u32 pc) {
     const u64 before=cpu->cycles,deadline=cpu->cycle_deadline;
     const u32 owner=dr_native_read_be(cpu->ram+0xe4,4);
     if(deadline>before+1u)cpu->cycle_deadline=before+1u;
+#if defined(WIILLR_RSO_CATALOG) && WIILLR_DEVELOPMENT
+    rso_checked(m,pc);
+#endif
     ++m->checked_pages;
     u32 rfi=UINT32_MAX;
     const bool watch=m->function_interrupt || m->function_thread;
@@ -622,6 +777,14 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
     const GcnNativeInterruptFrame* interrupt=m->function_interrupt;
     const u32 site=native->checked_pc;
     u32 pc=site;
+#if defined(WIILLR_RSO_CATALOG)
+    const DrNativeFunction start_module=rso_start(m,pc);
+    if(start_module) {
+        ++m->native_dispatches;
+        start_module(native,memory);
+        return;
+    }
+#endif
     ++m->checked_targets;
     ++native->depth;
     for(;;) {
@@ -666,6 +829,15 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
 
 static void function_dispose(void) {
     GcnNativeMachine* m=&runtime;
+#if defined(WIILLR_RSO_CATALOG)
+    gcn_native_code_set_content_observer(NULL);
+    for(size_t i=0;i<RSO_COUNT;++i) {
+        *dr_native_rel_codes[i]->bias=0;
+#if WIILLR_DEVELOPMENT
+        free(m->rso[i].samples);
+#endif
+    }
+#endif
     free(m->function_entries);free(m->function_points);free(m->function_enter_pages);
     *m=(GcnNativeMachine){0};
 }
@@ -695,6 +867,13 @@ static bool function_install(CPUState* cpu) {
            (u64)e->address+e->size>GC_RAM_BASE+cpu->ram_size)return false;
         function_points_mark(m,e->continuations,0,true);
     }
+#if defined(WIILLR_RSO_CATALOG) && WIILLR_DEVELOPMENT
+    for(size_t i=0;i<RSO_COUNT;++i)
+        m->rso[i].samples=calloc(dr_native_rel_codes[i]->entry_count,sizeof(WiiRsoSample));
+#endif
+#if defined(WIILLR_RSO_CATALOG)
+    gcn_native_code_set_content_observer(function_module_write);
+#endif
     m->function_memory.base=cpu->ram;
     m->function_cpu=(DrNativeCpu){
         .host=m,.linked=m->function_entries,.msr=&cpu->msr,.gqr=cpu->gqr,
@@ -702,6 +881,9 @@ static bool function_install(CPUState* cpu) {
         .mem2=cpu->mem2,.mem2_size=cpu->mem2_size,
         .mem2_pages=gcn_native_store_pages+(0x10000000u>>12),
         .enter_base=GC_RAM_BASE,.enter_page_count=pages,
+#if defined(WIILLR_RSO_CATALOG) && WIILLR_DEVELOPMENT
+        .observe_entry=rso_observe,
+#endif
         .checked_target=function_checked_target,
         .admit=function_admit,.read=function_read,.write=function_write,
         .system=function_system,.thread_save=function_thread_save,
@@ -767,6 +949,12 @@ bool wii_native_session(CPUState* cpu,bool (*renew)(void*),bool (*step)(void*,u3
     ++m->function_entries_run;
     m->function_running=true;
     function_session_run(m);
+#if WIILLR_DEVELOPMENT
+    if(entry_probe && entry_probe->busy) {
+        fprintf(stderr,"wiillr: development call escaped its native context\n");
+        cpu->halted=true;
+    }
+#endif
     function_session_close(m);
     m->landing_owner=NULL;
     m->landing_profile=NULL;
@@ -777,6 +965,7 @@ static int function_sample(char* buffer,unsigned capacity) {
     const GcnNativeMachine* m=&runtime;
     return snprintf(buffer,capacity,"\"shared_functions\":{\"sessions\":%llu,\"dispatches\":%llu,\"instructions\":%llu,"
            "\"cycles\":%llu,\"skipped\":%llu,\"skipped_no_thread\":%llu,\"services\":%llu,\"interrupts\":%llu,"
+           "\"frame_checks\":%llu,\"frame_skipped\":%llu,"
            "\"task_checks\":%llu,\"task_skipped\":%llu,\"fp_traps\":%llu,\"saves\":%llu,\"switches\":%llu,\"resumes\":%llu,"
            "\"restarts\":%llu,\"continuations\":%llu,\"withdrawals\":%llu,"
            "\"saved_landed\":%llu,\"irq_landed\":%llu,\"landing_failures\":%llu,\"rejected_tokens\":%llu,"
@@ -786,6 +975,7 @@ static int function_sample(char* buffer,unsigned capacity) {
 #define COUNT(x) (unsigned long long)m->x
         COUNT(function_entries_run),COUNT(native_dispatches),COUNT(retired),COUNT(elapsed),
         COUNT(function_idle.skipped),COUNT(function_idle.no_thread),COUNT(function_services),COUNT(interrupts),
+        COUNT(function_idle.frame_checks),COUNT(function_idle.frame_skipped),
         COUNT(function_idle.task_checks),COUNT(function_idle.task_skipped),COUNT(function_fp_deliveries),COUNT(function_resume_events[GCN_RESUME_THREAD_SAVE]),
         COUNT(function_switches),COUNT(function_resume_events[GCN_RESUME_AFTER_FIBER_SWITCH]),
         COUNT(function_restarts),COUNT(function_continuations),COUNT(withdrawals),
@@ -797,6 +987,52 @@ static int function_sample(char* buffer,unsigned capacity) {
         COUNT(misses[2]),COUNT(misses[3]),COUNT(misses[4]));
 #undef COUNT
 }
+
+
+#if WIILLR_DEVELOPMENT
+/* Paused, read-only diagnostics for a declared module slot. Never publish
+ * a candidate from the debug interface, even after a successful match. */
+static int rso_sample(unsigned slot,char* output,unsigned size) {
+#if defined(WIILLR_RSO_CATALOG)
+    GcnNativeMachine* m=&runtime;
+    if(slot>=RSO_COUNT || !m->function_entries)return 0;
+    WiiRsoLive* state=m->rso+slot;
+    const DrNativeRelCode* c=dr_native_rel_codes[slot];
+    const u32 base=state->base ? state->base : state->repair;
+    const u32 text=base ? base+rso_catalog[slot].text : 0;
+    unsigned published=0,points=0;
+    if(text)for(size_t j=0;j<c->entry_count;++j) {
+        const DrNativeEntry* e=c->entries+j;
+        const u32 pc=text+e->address-c->canonical;
+        published+=m->function_entries[(pc-GC_RAM_BASE)/4]==e->run;
+        if(e->continuations)for(size_t k=0;k<e->continuations->count;++k) {
+            const u32 off=text+e->continuations->points[k]-c->canonical-GC_RAM_BASE;
+            points+=(m->function_points[off>>7]>>(off>>2&31))&1u;
+        }
+    }
+    int n=snprintf(output,size,"{\"ok\":true,\"base\":%u,\"text\":%u,\"links\":%u,"
+        "\"matches\":%u,\"entries\":%u,\"points\":%u,\"samples\":[",base,text,state->links,
+        (unsigned)(base && rso_matches(m,slot,base)),published,points);
+    bool first=true;
+    for(size_t j=0;state->samples && j<c->entry_count;++j) {
+        const WiiRsoSample* s=state->samples+j;
+        if(!s->calls && !s->checked)continue;
+        if(n<0 || (size_t)n>=size)return 0;
+        int written=snprintf(output+n,size-n,"%s[%u,%u,%u,%u,%u,%u]",first?"":",",
+            c->entries[j].address-c->canonical,s->calls,s->returns,s->caller,s->services,s->checked);
+        if(written<0)return 0;
+        n+=written;
+        first=false;
+    }
+    if(n<0 || (size_t)n+3>size)return 0;
+    memcpy(output+n,"]}",3);
+    return n+2;
+#else
+    (void)slot;(void)output;(void)size;
+    return 0;
+#endif
+}
+#endif
 
 static void function_summary(void) {
     char buffer[1200];

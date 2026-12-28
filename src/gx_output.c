@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <string.h>
 
 static int physical_complete(const GcWiiNativeFrameApi* frame) {
     return frame && frame->abi==GC_WII_NATIVE_FRAME_ABI && frame->complete && frame->complete(0,0);
@@ -19,11 +20,22 @@ static int physical_complete(const GcWiiNativeFrameApi* frame) {
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+typedef struct {
+    const void* instruction;
+    GcnResidentRows rows;
+    u32 offset,pc;
+    unsigned kind,writing;
+    u64 count,field;
+} OutputDemand;
+#endif
 typedef struct {
     WiiGx* gx;
     GcnResidentMemory* memory;
     u8* pages;
-    u8* armed;
+    u8* armed; /* 0 writable, 1 pending GPU copy, 2 observed source */
+    u64* watched;
+    u64 serial,source_writes;
     CPUState* cpu;
     u8* ram;
     u32 ram_size,bank2_size;
@@ -34,9 +46,12 @@ typedef struct {
     void* handler;
     bool materializing,failed;
     u64 faults,eager_copies,resident_presents;
-#if GCN_COST_RING_ENABLED
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
     u64 page_aligned,shared_edges;
     u64 demands[3][2]; /* outside rows, other rows, scanout shape. Read and write */
+    OutputDemand sites[32];
+    unsigned site_count;
+    u64 unclassified;
 #endif
 } Output;
 static Output* active;
@@ -84,10 +99,10 @@ static bool protect_range(Output* o,u32 first,u32 limit,bool enable) {
     const u32 split=o->ram_size/o->page_size;
     for(u32 page=first;page<limit;) {
         const bool arm=enable && o->pages[page];
-        if(arm==!!o->armed[page]){++page;continue;}
+        if(arm==o->armed[page]){++page;continue;}
         const u32 begin=page++;
         while(page<limit && page!=split && arm==(enable && o->pages[page]) &&
-              arm!=!!o->armed[page])++page;
+              arm!=o->armed[page])++page;
         u8* base=begin<split?o->ram+(size_t)begin*o->page_size:
             o->bank2+(size_t)(begin-split)*o->page_size;
         DWORD before;
@@ -96,6 +111,36 @@ static bool protect_range(Output* o,u32 first,u32 limit,bool enable) {
         memset(o->armed+begin,arm,page-begin);
     }
     return true;
+}
+/* A read-only page retains its version until the first raw store or GPU
+ * ownership change. A new watch always gets a newer version than any other
+ * page, so the maximum identifies the complete span for a fixed range. */
+int wii_gx_output_epoch(void* user,u32 address,u32 size,u64* epoch) {
+    WiiGx* g=user;
+    Output* o=g?g->output:NULL;
+    u32 offset;
+    if(!epoch || !completion_owner(o,g) || !o->watched || size<4*o->page_size ||
+       !offset_for(o,address&0x1fffffffu,size,&offset))return 0;
+    const u32 first=offset/o->page_size,limit=1+(offset+size-1)/o->page_size;
+    u64 newest=0;
+    for(u32 p=first;p<limit;) {
+        /* Overlapping padding must not reveal an unmaterialized GPU copy. */
+        if(o->pages[p] || o->armed[p]==1)return 0;
+        if(o->armed[p]==2) {
+            if(o->watched[p]>newest)newest=o->watched[p];
+            ++p;continue;
+        }
+        if(o->serial==UINT64_MAX)return 0;
+        const u32 begin=p++;
+        while(p<limit && !o->armed[p] && !o->pages[p])++p;
+        const u32 at=begin*o->page_size;
+        u8* ptr=at<o->ram_size?o->ram+at:o->bank2+(at-o->ram_size);
+        DWORD old;
+        if(!VirtualProtect(ptr,(size_t)(p-begin)*o->page_size,PAGE_READONLY,&old))return 0;
+        newest=++o->serial;
+        for(u32 i=begin;i<p;++i) {o->armed[i]=2;o->watched[i]=newest;}
+    }
+    *epoch=newest;return 1;
 }
 static bool protect_rows(Output* o,const GcnResidentRows* rows,bool enable) {
     const u64 end=(u64)rows->offset+(u64)(rows->rows-1)*rows->stride+rows->row_bytes;
@@ -117,6 +162,58 @@ static void release(void* user,const GcnResidentCopy* copy) {
     Output* o=user;o->gx->api->release_copy(copy->token);
     if(!protect_rows(o,&copy->destination,true))o->failed=true;
 }
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+/* Record only raw data in the handler. Resolve host module names after
+ * disarming the guards. Guest PC is the latest published dispatch state. */
+static void note_demand(Output* o,const EXCEPTION_RECORD* fault,u32 offset) {
+    GcnResidentCopy owner={0};
+    const unsigned kind=!gcn_resident_memory_find(o->memory,offset,&owner)?0:
+        (owner.destination.row_bytes==o->gx->scanout_width*2 && owner.destination.rows==o->gx->scanout_height?2:1);
+    const unsigned writing=(unsigned)fault->ExceptionInformation[0];
+    ++o->demands[kind][writing];
+    if(!kind) {
+        /* For an unrelated byte sharing the page, report the first
+         * protected producer whose rows this page would retire. */
+        u32 at,size;
+        for(u32 i=0;gcn_resident_memory_copy_at(o->memory,i,&owner);++i)
+            if(gcn_resident_memory_next_span(o->memory,owner.token,offset/o->page_size*o->page_size,
+                                             o->page_size,&at,&size))break;
+    }
+    const GcnResidentRows rows=owner.destination;
+    unsigned i=0;
+    for(;i<o->site_count;++i) {
+        const OutputDemand* d=o->sites+i;
+        if(d->instruction==fault->ExceptionAddress && d->kind==kind && d->writing==writing &&
+           d->rows.rows==rows.rows && d->rows.row_bytes==rows.row_bytes && d->rows.stride==rows.stride)break;
+    }
+    if(i==sizeof o->sites/sizeof o->sites[0]){++o->unclassified;return;}
+    if(i==o->site_count)++o->site_count;
+    OutputDemand* d=o->sites+i;
+    *d=(OutputDemand){fault->ExceptionAddress,rows,offset,o->cpu->pc,kind,writing,d->count+1,
+                      o->gx->machine?o->gx->machine->fields:0};
+}
+static void report_demands(const Output* o) {
+    for(unsigned i=0;i<o->site_count;++i) {
+        const OutputDemand* d=o->sites+i;
+        MEMORY_BASIC_INFORMATION info;
+        char path[MAX_PATH]={0};
+        const char* name="unknown";
+        uintptr_t rva=0;
+        if(VirtualQuery(d->instruction,&info,sizeof info) && info.Type==MEM_IMAGE) {
+            rva=(uintptr_t)d->instruction-(uintptr_t)info.AllocationBase;
+            if(GetModuleFileNameA((HMODULE)info.AllocationBase,path,sizeof path)<sizeof path && *path) {
+                const char* slash=strrchr(path,'\\');
+                name=slash?slash+1:path;
+            }
+        }
+        fprintf(stderr,"[native-output-site] count=%llu last_field=%llu host=%s+%llx pc=%08x access=%c "
+                       "kind=%u offset=%08x owner=%08x/%u/%u/%u\n",
+            (unsigned long long)d->count,(unsigned long long)d->field,name,(unsigned long long)rva,d->pc,
+            d->writing?'W':'R',d->kind,d->offset,d->rows.offset,d->rows.row_bytes,d->rows.rows,d->rows.stride);
+    }
+    if(o->unclassified)fprintf(stderr,"[native-output-site] other=%llu\n",(unsigned long long)o->unclassified);
+}
+#endif
 static LONG CALLBACK observe(EXCEPTION_POINTERS* exception) {
     Output* o=active;const EXCEPTION_RECORD* r=exception->ExceptionRecord;
     if(!o || o->failed || o->materializing || GetCurrentThreadId()!=o->thread ||
@@ -130,15 +227,17 @@ static LONG CALLBACK observe(EXCEPTION_POINTERS* exception) {
     else return EXCEPTION_CONTINUE_SEARCH;
     const u32 page=offset/o->page_size;
     if(!o->armed[page])return EXCEPTION_CONTINUE_SEARCH;
-    const DWORD error=GetLastError();const int saved_errno=errno;++o->faults;
-#if GCN_COST_RING_ENABLED
-    // Classify the faulting byte before page-wide preparation retires the
-    // producer. Allocation padding and actual texture reads need different fixes.
-    GcnResidentCopy owner;
-    const unsigned kind=!gcn_resident_memory_find(o->memory,offset,&owner)?0:
-        (owner.destination.row_bytes==o->gx->scanout_width*2 && owner.destination.rows==o->gx->scanout_height?2:1);
-    const unsigned writing=(unsigned)r->ExceptionInformation[0];
-    ++o->demands[kind][writing];
+    const DWORD error=GetLastError();const int saved_errno=errno;
+    if(o->armed[page]==2) {
+        if(r->ExceptionInformation[0]!=1 || !protect_range(o,page,page+1,false)) {
+            errno=saved_errno;SetLastError(error);return EXCEPTION_CONTINUE_SEARCH;
+        }
+        ++o->source_writes;
+        errno=saved_errno;SetLastError(error);return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    ++o->faults;
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+    note_demand(o,r,offset);
 #endif
     // Page-sharing padding also needs its page made readable. The manager
     // materializes every owned record touching this actual faulted page.
@@ -167,6 +266,7 @@ bool wii_gx_output_open(WiiGx* g) {
     }
     if(o->memory)o->handler=AddVectoredExceptionHandler(1,observe);
     if(!o->handler) {if(o->memory)gcn_resident_memory_destroy(o->memory);free(o->pages);free(o->armed);free(o);return false;}
+    o->watched=calloc(o->page_count,sizeof *o->watched);
     g->output=active=o;return true;
 }
 bool wii_gx_output_close(WiiGx* g) {
@@ -176,7 +276,8 @@ bool wii_gx_output_close(WiiGx* g) {
     o->memory=NULL;RemoveVectoredExceptionHandler(o->handler);active=NULL;g->output=NULL;
     fprintf(stderr,"[native-output] faults=%llu resident_presents=%llu eager_bank_copies=%llu\n",
         (unsigned long long)o->faults,(unsigned long long)o->resident_presents,(unsigned long long)o->eager_copies);
-#if GCN_COST_RING_ENABLED
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+    report_demands(o);
     fprintf(stderr,"[native-output-layout] aligned=%llu shared=%llu\n",
         (unsigned long long)o->page_aligned,(unsigned long long)o->shared_edges);
     fprintf(stderr,"[native-output-demand] outside_rows=%llu/%llu other_rows=%llu/%llu scanout_shape=%llu/%llu\n",
@@ -184,7 +285,9 @@ bool wii_gx_output_close(WiiGx* g) {
         (unsigned long long)o->demands[1][0],(unsigned long long)o->demands[1][1],
         (unsigned long long)o->demands[2][0],(unsigned long long)o->demands[2][1]);
 #endif
-    free(o->pages);free(o->armed);free(o);return true;
+    fprintf(stderr,"[native-source] watches=%llu first_writes=%llu\n",
+        (unsigned long long)o->serial,(unsigned long long)o->source_writes);
+    free(o->watched);free(o->pages);free(o->armed);free(o);return true;
 }
 static void logical_write(WiiGx* g,const GcnllrNativeGxCopy* c) {
     const bool dense=c->stride==c->row_bytes;
@@ -210,7 +313,7 @@ int wii_gx_output_own(void* user,const GcnllrNativeGxCopy* c) {
         if(!g->api->materialize_copy(c->token))return 0;
         g->api->release_copy(c->token);++o->eager_copies;logical_write(g,c);return 1;
     }
-#if GCN_COST_RING_ENABLED
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
     if(offset%o->page_size)++o->shared_edges;else ++o->page_aligned;
 #endif
     const GcnResidentRows rows={offset,c->row_bytes,c->rows,c->stride};
@@ -253,6 +356,7 @@ bool wii_gx_output_close(WiiGx* g){(void)g;return true;}
 bool wii_gx_output_bind_completion(WiiGx* g,const GcWiiNativeOutputApi* api){(void)g;(void)api;return false;}
 int wii_gx_output_complete(WiiGx* g,const GcWiiNativeFrameApi* frame){return g?physical_complete(frame):0;}
 int wii_gx_output_own(void* g,const GcnllrNativeGxCopy* c){(void)g;(void)c;return 0;}
+int wii_gx_output_epoch(void* g,u32 a,u32 n,u64* e){(void)g;(void)a;(void)n;(void)e;return 0;}
 int wii_gx_output_pending(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 0;}
 int wii_gx_output_prepare(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 1;}
 int wii_gx_output_present(WiiGx* g,u32 a,u32 w,u32 h,u32 s){(void)g;(void)a;(void)w;(void)h;(void)s;return 0;}

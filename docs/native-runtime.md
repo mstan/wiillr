@@ -299,10 +299,26 @@ acceleration and infrared reports through the actual HID channels. Console Sync
 and remote pairing use guest discovery, PIN exchange and persistent controller
 key storage beside the copied NAND; an existing SYSCONF is not overwritten.
 The native virtual endpoints model unit-key agreement rather than Broadcom radio
-cryptography. Only report modes 0x30, 0x31 and 0x33 are implemented; extensions
-NACK and speaker playback remains unsupported. Firmware uploads and unimplemented USB
-operations stop explicitly. Provenance and licenses are in
-`third_party/dolphin-bluetooth`.
+cryptography. Report modes 0x30 through 0x37 carry the requested combination
+of button, acceleration, IR and extension data. A connected Nunchuk supplies
+stick, acceleration, C and Z input. Firmware uploads and unimplemented USB
+operations stop explicitly. See `third_party/dolphin-bluetooth` for provenance
+and licenses.
+
+Under **Settings ? Audio**, **Wii Remote sounds on PC** is on by default.
+This saves `WiiRemoteAudioFallback` in the `Sound` section. If the assigned
+controller has no usable speaker, the game mixes that Remote's PCM or Yamaha
+ADPCM sounds into its regular audio output. Turning the setting off silences
+those sounds when no controller speaker is available. Game music and effects
+continue. Each Remote follows the game's volume and pause state.
+
+On Windows, WASAPI looks for an active speaker belonging to the assigned pad.
+It must match the same Windows device container and have an unambiguous
+playback name. For a wired DualSense or DualSense Edge the device must expose
+four audio channels and accept the speaker routing command. Only the front
+right channel receives Remote audio. Wireless DualSense connections, other
+audio backends and ambiguous devices use the saved fallback preference.
+
 For bounded development input, `WIILLR_INPUT_SCRIPT` names sorted lines containing
 `guest-cycle button-mask-hex [present [pairing [camera-x camera-y pointing]]]`; `WIILLR_SYNC_CYCLES` schedules
 one console Sync press. These feed device input without changing guest flags.

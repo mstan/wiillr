@@ -1,6 +1,7 @@
 // Copyright 2010 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "Remote.h"
+#include <cmath>
 #include <cstdlib>
 namespace WiimoteCommon {
 NativeRemote::NativeRemote() {
@@ -17,6 +18,7 @@ NativeRemote::NativeRemote() {
 void NativeRemote::EventLinked() {
   mode=0x30;leds=0;continuous=false;first_report=true;ir=ir_clock=speaker=mute=rumble=false;
   read_size=0;last_buttons=0;camera.fill(0);speaker_registers.fill(0);
+  sound={};
   extension_attached=false;ResetNunchuk();
 }
 void NativeRemote::ResetNunchuk() {
@@ -75,10 +77,7 @@ u8 NativeRemote::Write(u8 space,u8 slave,u16 address,const u8* data,u16 size) {
   if(slave==0x50)return 8;
   if(slave==0x58 && ir){for(u16 n=0;n<size;n++)camera[u8(address+n)]=data[n];return 0;}
   if(slave==0x51 && u8(address)!=0){for(u16 n=0;n<size;n++)speaker_registers[u8(address+n)]=data[n];return 0;}
-  if(slave==0x51) {
-    if(!speaker || mute || !size || !(speaker_registers[3]|speaker_registers[4]))return 0;
-    throw std::runtime_error("Active Wiimote speaker audio is not implemented");
-  }
+  if(slave==0x51){SpeakerData(data,size);return 0;}
   if(slave==0x52 && input.nunchuk.attached) {
     if(u32(address)+size>extension.size())return 8;
     std::copy_n(data,size,extension.data()+address);
@@ -86,6 +85,63 @@ u8 NativeRemote::Write(u8 space,u8 slave,u16 address,const u8* data,u16 size) {
     return 0;
   }
   return 7;
+}
+// Adapted from Dolphin's WiimoteEmu/Speaker.cpp. The Yamaha ADPCM
+// decoder is based on the FFmpeg Project (copyright 2001-2003).
+void NativeRemote::SpeakerData(const u8* data,u32 size) {
+  const u32 divisor=speaker_registers[3]|speaker_registers[4]<<8;
+  if(!speaker || mute || !size || !divisor)return;
+  const u8 format=speaker_registers[2];
+  if(format!=0 && format!=0x40)throw std::runtime_error("Unknown Wiimote speaker format "+std::to_string(format));
+  const bool pcm=format==0x40;
+  const int volume=speaker_registers[5],maximum=std::max(volume,pcm?255:127);
+  // The donor mixer uses twice the nominal speaker rate. Carry fractional
+  // source time across reports and retain decoder state even at zero gain.
+  const u32 clock=pcm?24000000:12000000;
+  const u32 period=32000*divisor;
+  if(!sound.announced) {
+    std::fprintf(stderr,"Wiimote speaker remote=%u format=%02x rate=%u volume=%d\n",
+      unsigned(device_index),unsigned(format),clock/divisor,volume);
+    sound.announced=true;
+  }
+  const auto push=[&](int sample) {
+    const int next=sample*volume/maximum;
+    while(sound.phase<period) {
+      const int value=sound.previous+int(int64_t(next-sound.previous)*sound.phase/period);
+      // Late or overfull bursts cannot extend latency without bound.
+      if(sound.count==sound.pcm.size()){++sound.head;--sound.count;}
+      sound.pcm[(sound.head+sound.count++)%sound.pcm.size()]=int16_t(value);
+      sound.phase+=clock;
+    }
+    sound.phase-=period;
+    sound.previous=next;
+  };
+  const auto nibble=[&](u8 code) {
+    constexpr int scale[]={230,230,230,230,307,409,512,614};
+    const int delta=(2*(code&7)+1)*sound.step/8;
+    sound.predictor=std::clamp(sound.predictor+((code&8)?-delta:delta),-32768,32767);
+    sound.step=std::clamp((sound.step*scale[code&7])>>8,127,24576);
+    push(sound.predictor);
+  };
+  for(u32 n=0;n<size;++n) {
+    if(pcm)push(int8_t(data[n])*256);
+    else {nibble(data[n]>>4);nibble(data[n]&15);}
+  }
+}
+u32 NativeRemote::ReadSpeaker(int16_t* mono,u32 frames) {
+  frames=std::min(frames,sound.count);
+  sound.count-=frames;
+  for(u32 n=0;n<frames;++n)mono[n]=sound.pcm[sound.head++%sound.pcm.size()];
+  if(frames && !sound.signal_seen) {
+    int peak=0;
+    for(u32 n=0;n<frames;++n)peak=std::max(peak,std::abs(int(mono[n])));
+    if(peak) {
+      std::fprintf(stderr,"Wiimote speaker PCM remote=%u frames=%u peak=%d rate=32000\n",
+        unsigned(device_index),unsigned(frames),peak);
+      sound.signal_seen=true;
+    }
+  }
+  return frames;
 }
 bool NativeRemote::ReadReply() {
   if(!read_size)return false;
@@ -110,8 +166,8 @@ void NativeRemote::InterruptDataOutput(const u8* bytes,u32 size) {
       unsigned(device_index),bytes[2],unsigned(input.nunchuk.attached));
     mode=bytes[2];continuous=flags&4;first_report=true;if(flags&2)Ack(report);return;
   case 0x13:ir=flags&4;if(flags&2)Ack(report);return;
-  case 0x14:speaker=flags&4;if(flags&2)Ack(report);return;
-  case 0x19:mute=flags&4;if(flags&2)Ack(report);return;
+  case 0x14:speaker=flags&4;if(!speaker)sound.count=0;if(flags&2)Ack(report);return;
+  case 0x19:mute=flags&4;if(mute)sound.count=0;if(flags&2)Ack(report);return;
   case 0x1a:ir_clock=flags&4;if(flags&2)Ack(report);return;
   case 0x15: {
     Status();return;
@@ -130,11 +186,28 @@ void NativeRemote::InterruptDataOutput(const u8* bytes,u32 size) {
     if(std::getenv("WIILLR_IOS_TRACE"))std::fprintf(stderr,
       "Wiimote speaker remote=%u bytes=%u enabled=%u muted=%u divisor=%u\n",
       unsigned(device_index),count,unsigned(speaker),unsigned(mute),unsigned(speaker_registers[3]|speaker_registers[4]<<8));
-    if(!speaker || mute || !count || !(speaker_registers[3]|speaker_registers[4]))return;
-    throw std::runtime_error("Active Wiimote speaker audio is not implemented");
+    SpeakerData(bytes+2,count);return;
   }
   default:throw std::runtime_error("Unimplemented Wiimote output report "+std::to_string(report));
   }
+}
+// Both IR report formats see the same sensor bar. Only an explicit host
+// pose tilts it or alters its apparent distance. Preserve the original
+// projection for all untitled/level inputs, including scripted reports.
+struct IrPoint {int x,y;};
+static std::array<IrPoint,2> SensorBar(int x,int y,u8 pose) {
+  if(!pose)return {{{std::clamp(x-100,0,1023),y},{std::clamp(x+100,0,1023),y}}};
+  const auto step=[](int n){return n<8?n:n-16;};
+  const float angle=step(pose>>4)*3.14159265f/14;
+  const int radius=100+6*step(pose&15);
+  const float c=std::cos(angle),s=std::sin(angle);
+  std::array<IrPoint,2> points;
+  for(int i=0;i<2;i++) {
+    const int dx=x-512+(i?radius:-radius),dy=y-384;
+    points[i]={std::clamp(512+int(std::lround(dx*c-dy*s)),0,1023),
+               std::clamp(384+int(std::lround(dx*s+dy*c)),0,767)};
+  }
+  return points;
 }
 void NativeRemote::Update(const WiimoteEmu::DesiredWiimoteState& desired) {
   state=desired;
@@ -152,8 +225,9 @@ void NativeRemote::Update(const WiimoteEmu::DesiredWiimoteState& desired) {
   if(mode==0x33) {
     std::fill(reply.begin()+6,reply.begin()+18,0xff);
     if(state.pointing && ir && ir_clock && camera[0x30]==8 && camera[0x33]==3) {
+      const auto dots=SensorBar(state.pointer_x,state.pointer_y,input.ir_pose);
       for(unsigned n=0;n<2;n++) {
-        const int x=std::clamp(int(state.pointer_x)+(n?100:-100),0,1023);const int y=state.pointer_y;
+        const auto [x,y]=dots[n];
         reply[6+n*3]=u8(x);reply[7+n*3]=u8(y);reply[8+n*3]=u8(((x>>8)&3)<<4|((y>>8)&3)<<6|5);
       }
     }
@@ -163,11 +237,11 @@ void NativeRemote::Update(const WiimoteEmu::DesiredWiimoteState& desired) {
     // Basic IR: two ten-bit points packed into each five-byte group.
     std::fill_n(reply.data()+count,10,0xff);
     if(state.pointing && ir && ir_clock && camera[0x30]==8 && camera[0x33]==1) {
-      const int x0=std::clamp(int(state.pointer_x)-100,0,1023),x1=std::clamp(int(state.pointer_x)+100,0,1023);
-      const int y=state.pointer_y;
-      reply[count]=u8(x0);reply[count+1]=u8(y);
-      reply[count+2]=u8(((x0>>8)&3)<<4|((y>>8)&3)<<6|((x1>>8)&3)|((y>>8)&3)<<2);
-      reply[count+3]=u8(x1);reply[count+4]=u8(y);
+      const auto dots=SensorBar(state.pointer_x,state.pointer_y,input.ir_pose);
+      const auto [x0,y0]=dots[0];const auto [x1,y1]=dots[1];
+      reply[count]=u8(x0);reply[count+1]=u8(y0);
+      reply[count+2]=u8(((x0>>8)&3)<<4|((y0>>8)&3)<<6|((x1>>8)&3)|((y1>>8)&3)<<2);
+      reply[count+3]=u8(x1);reply[count+4]=u8(y1);
     }
     count+=10;
   }

@@ -4,15 +4,15 @@
   "providers": {
     "gc-wii-core": {
       "path": "deps/gc-wii-core",
-      "revision": "c8fd5e73a04c90609b9a1ad1ca6097d61b895676"
+      "revision": "b88de4c7c763ed8d9ad9ec211111c63fe227d882"
     },
     "gc-dsp-core": {
       "path": "deps/gc-wii-core/dsp_lle",
-      "revision": "bff49913311ba631210fb6095b9c77086903d875"
+      "revision": "9bc6ed10a839b8b11f6370a22373130dadb55a3a"
     },
     "powerpc-recomp-core": {
       "path": "deps/powerpc-recomp-core",
-      "revision": "20f84b6dbab3756ded8df7c0ab8da01e313e41c6"
+      "revision": "86b9dd76b44327be59353fa1b03b8bb1fec3f34b"
     },
     "arm-recomp-core": {
       "path": "deps/arm-recomp-core",
@@ -20,7 +20,7 @@
     },
     "recomp-ui": {
       "path": "deps/recomp-ui",
-      "revision": "4c50bf0937fb4acdbd842aedd97d683e8a6f9739"
+      "revision": "809838c623b526032a841ad6513312cf32e4c4ed"
     },
     "recomp-input-core": {
       "path": "deps/recomp-input-core",

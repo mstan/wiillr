@@ -30,7 +30,7 @@ struct WiiFs {
   const uint16_t boot_gid;
   uint64_t disc_title=0;
   uint32_t content_handles=0;
-  struct FileContext {uint32_t uid=0;uint16_t gid=0;bool valid=false;};
+  struct FileContext {uint32_t uid=0;uint16_t gid=0;bool valid=false;uint8_t mode=0;char path[128]{};};
   std::array<FileContext,16> file_contexts{};
   WiiFs(const fs::path& p,uint32_t u,uint16_t g):root(p),backend(p.generic_string()),uid(u),gid(g),boot_uid(u),boot_gid(g){}
 };
@@ -640,7 +640,9 @@ extern "C" int32_t wii_fs_open(WiiFs* s,const char* path,uint32_t mode) {
     if(!opened)return result(opened.error());
     const auto fd=opened->Release();
     if(fd>=s->file_contexts.size()){s->backend.Close(fd);return -109;}
-    s->file_contexts[fd]={s->uid,s->gid,true};return int32_t(fd);
+    auto& file=s->file_contexts[fd];
+    if(std::strlen(path)>=sizeof file.path){s->backend.Close(fd);return -101;}
+    file={s->uid,s->gid,true,uint8_t(mode)};std::strcpy(file.path,path);return int32_t(fd);
   }catch(const std::invalid_argument&){return -101;}catch(const std::exception&){return -117;}
 }
 extern "C" int32_t wii_fs_close(WiiFs* s,uint32_t fd){try{
@@ -648,6 +650,35 @@ extern "C" int32_t wii_fs_close(WiiFs* s,uint32_t fd){try{
   if(closed==nand::ResultCode::Success && fd<s->file_contexts.size())s->file_contexts[fd]={};
   return result(closed);
 }catch(...){return -117;}}
+// Persistent contents are never restored. Reopen the validated NAND path
+// in its original mode and seek without writing to the file.
+extern "C" bool wii_fs_state(WiiFs* s,void* storage,size_t capacity,bool load) {
+  struct Files {
+    decltype(s->file_contexts) entries;
+    uint32_t offsets[16];
+  } files{};
+  if(!s || capacity<sizeof files || s->content_handles)return false;
+  if(!load) {
+    files.entries=s->file_contexts;
+    for(unsigned i=0;i<16;i++)if(files.entries[i].valid) {
+      auto status=s->backend.GetFileStatus(i);
+      if(!status)return false;
+      files.offsets[i]=status->offset;
+    }
+    std::memcpy(storage,&files,sizeof files);return true;
+  }
+  std::memcpy(&files,storage,sizeof files);
+  for(unsigned i=0;i<16;i++)if(s->file_contexts[i].valid && wii_fs_close(s,i)<0)return false;
+  for(unsigned i=0;i<16;i++)if(files.entries[i].valid) {
+    auto& file=files.entries[i];
+    if(file.uid!=s->uid || file.gid!=s->gid || !std::memchr(file.path,0,sizeof file.path))return false;
+    const int fd=wii_fs_open(s,file.path,file.mode);
+    if(fd<0 || !s->backend.RestoreDescriptor(fd,i))return false;
+    if(unsigned(fd)!=i)std::swap(s->file_contexts[fd],s->file_contexts[i]);
+    if(!s->backend.SeekFile(i,files.offsets[i],nand::SeekMode::Set))return false;
+  }
+  return true;
+}
 extern "C" int32_t wii_fs_read(WiiFs* s,uint32_t fd,uint8_t* p,uint32_t n){try{return result(s->backend.ReadBytesFromFile(fd,p,n));}catch(...){return -117;}}
 extern "C" int32_t wii_fs_write(WiiFs* s,uint32_t fd,const uint8_t* p,uint32_t n){try{return result(s->backend.WriteBytesToFile(fd,p,n));}catch(...){return -117;}}
 extern "C" int32_t wii_fs_seek(WiiFs* s,uint32_t fd,uint32_t at,uint32_t mode){try{return result(s->backend.SeekFile(fd,at,nand::SeekMode(mode)));}catch(...){return -117;}}

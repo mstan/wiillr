@@ -49,11 +49,18 @@ static inline bool register_PI(u32 physical,unsigned width,bool writing) {
         (width == 1 || width == 2 || width == 4) && !(physical & (width - 1)));
 }
 
+static inline bool register_EFB(const WiiMachine* m,u32 p,unsigned width) {
+    return p>=0x08000000u && p<0x0c000000u && width==4 && !(p&3u) &&
+           !(p&0x00800000u) && m->gx_peek;
+}
+
 /* These same predicates guard both the actual bus transfer and admission
- * from a generated body. Conditional DSP operations and EFB reads
- * remain in the checked page until their exact handler accepts. */
+ * from a generated body. The GPU still drains at the pixel observation,
+ * while the live CPU call waits for its result. */
 bool wii_machine_native_register(const WiiMachine* m,u32 address,unsigned width,bool writing) {
     const u32 p=address&0x3fffffffu;
+    if(!writing && register_EFB(m,p,width))
+        return (p&0x00400000u) || (m->pe.reg[GCN_PE_ALPHAREAD>>1]&3u)!=3u;
     if(p>=0x0c008000u && p<0x0c008000u+GCN_GP_SIZE)
         return writing && wii_machine_private_gather(m) && p+width<=0x0c008000u+GCN_GP_SIZE &&
             (width==1 || width==2 || width==4 || width==8) && !(address&(width-1u));
@@ -116,14 +123,18 @@ static u64 read_mapped(CPUState* cpu,DeviceAccess* access) {
     /* GXPeekARGB/GXPeekZ address the EFB, not main RAM. The selected
      * provider retires preceding GX work before returning a raw ARGB/depth
      * sample. PE's alpha-read policy belongs to the CPU-facing aperture. */
-    if(physical>=0x08000000u && physical<0x0c000000u && width==4 && !(address&3) &&
-       !(physical&0x00800000u) && m->gx_peek) {
+    if(register_EFB(m,physical,width)) {
         const u16 x=(u16)((physical>>2)&0x3ffu),y=(u16)((physical>>12)&0x3ffu);
         const u32 depth=(physical>>22)&1u;
         const u32 alpha=m->pe.reg[GCN_PE_ALPHAREAD>>1]&3u;
         if(x>=640 || y>=528)return 0;
         u32 value;
-        if((depth || alpha!=3) && m->gx_peek(m->gx_user,depth,x,y,&value)) {
+        if(depth || alpha!=3) {
+            if(!m->gx_peek(m->gx_user,depth,x,y,&value)) {
+                fprintf(stderr,"GPU pixel read failed x=%u y=%u depth=%u\n",x,y,depth);
+                cpu->halted=true;
+                return 0;
+            }
             if(!depth && alpha==0)value&=0x00ffffffu;
             else if(!depth && alpha==1)value|=0xff000000u;
             return value;
@@ -442,6 +453,7 @@ static bool ingest_fifo(void* user,u32 address) {
 }
 
 bool wii_machine_consume_fifo(WiiMachine* m) {
+    if(!gcn_fifo_stream_submit(&m->gx_stream,m->gx_user,m->gx_fifo))return false;
     return gcn_cp_consume_pending(&m->cp,m,ingest_fifo,NULL);
 }
 

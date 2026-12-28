@@ -23,6 +23,13 @@ class HostFileSystem final : public FileSystem
 public:
   HostFileSystem(std::string root_path, std::vector<NandRedirect> nand_redirects = {});
   ~HostFileSystem() override;
+  // Recreate guest descriptor numbers without keeping a host FILE in a state.
+  bool RestoreDescriptor(Fd source,Fd target) {
+    if(source>=m_handles.size() || target>=m_handles.size() || !m_handles[source].opened ||
+       (source!=target && m_handles[target].opened))return false;
+    if(source!=target)std::swap(m_handles[source],m_handles[target]);
+    return true;
+  }
 
 
   ResultCode Format(Uid uid) override;

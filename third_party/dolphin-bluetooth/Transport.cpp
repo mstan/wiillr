@@ -2,6 +2,7 @@
 // wiillr adaptation of Dolphin's asynchronous Bluetooth transport.
 #include "BTEmu.h"
 #include "wiillr/bluetooth.h"
+#include "wiillr/audio_host.h"
 #include "wiillr/diagnostics.h"
 #include <cstdlib>
 
@@ -314,10 +315,16 @@ bool BluetoothEmuDevice::Poll(u32* message,s32* result) {
 }
 }
 struct WiiBluetooth {WiiBluetooth(CPUState* cpu,const u32* gpio,const WiiBluetoothStore* store):device(cpu,gpio,store),cpu(cpu){} IOS::HLE::BluetoothEmuDevice device;CPUState* cpu;};
+#include "Checkpoint.inc"
 extern "C" WiiBluetooth* wii_bluetooth_create(CPUState* cpu,const u32* gpio,const WiiBluetoothStore* store) {
   try{return new WiiBluetooth(cpu,gpio,store);}catch(const std::exception& e){std::fprintf(stderr,"Bluetooth init: %s\n",e.what());return nullptr;}
 }
 extern "C" void wii_bluetooth_destroy(WiiBluetooth* bt){delete bt;}
+extern "C" u32 wii_bluetooth_read_speaker(WiiBluetooth* bt,u32 index,int16_t* mono,u32 frames) {
+  if(!bt || !mono || index>=bt->device.input_sources.size())return 0;
+  const auto& source=bt->device.input_sources[index];
+  return source?source->ReadSpeaker(mono,frames):0;
+}
 extern "C" void wii_bluetooth_close(WiiBluetooth* bt){if(bt)bt->device.Close();}
 extern "C" bool wii_bluetooth_set_input(WiiBluetooth* bt,const WiiBluetoothInput* input) {return wii_bluetooth_set_input_indexed(bt,0,input);}
 extern "C" bool wii_bluetooth_set_input_indexed(WiiBluetooth* bt,u32 index,const WiiBluetoothInput* input) {

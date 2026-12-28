@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
+struct WiiBtState;
 
 #include <cstdint>
 #include <map>
@@ -23,6 +24,7 @@ class BluetoothEmuDevice;
 
 class WiimoteDevice
 {
+  friend struct ::WiiBtState;
 public:
   using ClassType = std::array<u8, HCI_CLASS_SIZE>;
   using FeaturesType = std::array<u8, HCI_FEATURES_SIZE>;

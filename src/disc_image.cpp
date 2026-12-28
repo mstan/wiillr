@@ -2,7 +2,7 @@
 /* Developer inspection of an original Wii disc image through recomp-image-core.
  *
  *   wiillr-disc-image describe IMAGE
- *   wiillr-disc-image inspect IMAGE [COMMON-KEY] [--extract NEW-DIRECTORY]
+ *   wiillr-disc-image inspect IMAGE [COMMON-KEY] [--module FST-PATH]... [--extract NEW-DIRECTORY]
  *   wiillr-disc-image hash IMAGE [COMMON-KEY]
  *
  * describe reads container metadata only and needs no key. inspect lists the
@@ -177,7 +177,7 @@ int describe(const char* image) {
     return 0;
 }
 
-int inspect(const char* image,const char* key,const char* extract) {
+int inspect(const char* image,const char* key,const char* extract,const std::vector<std::string>& modules) {
     Opened opened;open_game(opened,image,key);
     WiiDisc* disc=opened.disc;NintendoDisc& metadata=*opened.metadata;
     const auto& game=[&]()->const NintendoDisc::WiiPartition& {
@@ -199,6 +199,19 @@ int inspect(const char* image,const char* key,const char* extract) {
         if(lower.size()>=4 && !lower.compare(lower.size()-4,4,".dol"))executables.push_back(f);
     }
     if(extract && !fs::create_directory(fs::path(extract)))fail("The extraction directory must be new");
+    // The developer recipe names exact FST paths. Never use a disc path as
+    // an output filename for these inputs.
+    for(size_t i=0;i<modules.size();++i) {
+        const auto it=std::find_if(listing.begin(),listing.end(),[&](const File& f){return f.path==modules[i];});
+        if(!extract || it==listing.end() || !it->size || it->size>64u*1024*1024)
+            fail("Missing or invalid declared module "+modules[i]);
+        const auto data=read_game(disc,it->offset,it->size);
+        const auto path=fs::path(extract)/("module-"+std::to_string(i)+".bin");
+        FILE* file=std::fopen(path.string().c_str(),"wb");
+        if(!file)fail("Cannot create private module input");
+        const auto written=std::fwrite(data.data(),1,data.size(),file);
+        if(std::fclose(file) || written!=data.size())fail("Cannot write private module input");
+    }
     std::string report="{\n  \"schema\": 2,\n  \"disc_id\": \""+json_text(metadata.game_id())+"\",\n  \"revision\": "+
         std::to_string(metadata.disc_version())+",\n  \"disc_number\": "+std::to_string(metadata.disc_number())+
         ",\n  \"apploader\": {\"offset\": 9280, \"size\": "+std::to_string(loader_size)+
@@ -271,7 +284,7 @@ int hash(const char* image,const char* key) {
 
 int usage() {
     std::fprintf(stderr,"usage: wiillr-disc-image describe IMAGE\n"
-                        "       wiillr-disc-image inspect IMAGE [COMMON-KEY] [--extract NEW-DIRECTORY]\n"
+                        "       wiillr-disc-image inspect IMAGE [COMMON-KEY] [--module FST-PATH]... [--extract NEW-DIRECTORY]\n"
                         "       wiillr-disc-image hash IMAGE [COMMON-KEY]\n");
     return 2;
 }
@@ -286,7 +299,11 @@ int main(int argc,char** argv) {
         if(command=="inspect") {
             const char* extract=nullptr;
             if(argc>=5 && !std::strcmp(argv[argc-2],"--extract")){extract=argv[argc-1];argc-=2;}
-            if(argc==3 || argc==4)return inspect(argv[2],argc==4?argv[3]:nullptr,extract);
+            std::vector<std::string> modules;
+            while(argc>=5 && !std::strcmp(argv[argc-2],"--module")){
+                modules.insert(modules.begin(),argv[argc-1]);argc-=2;
+            }
+            if(argc==3 || argc==4)return inspect(argv[2],argc==4?argv[3]:nullptr,extract,modules);
         }
     } catch(const std::exception& failure) {
         std::fprintf(stderr,"%s\n",failure.what());

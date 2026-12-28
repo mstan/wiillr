@@ -1,6 +1,7 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+struct WiiBtState;
 #include "port.h"
 #include "hci.h"
 #include "WiimoteDevice.h"
@@ -22,6 +23,7 @@ struct SQueuedEvent
 // This device is ONLY the internal Bluetooth module (based on BCM2045 chip)
 class BluetoothEmuDevice final
 {
+  friend struct ::WiiBtState;
 public:
   static constexpr int ACL_PKT_SIZE=339,ACL_PKT_NUM=10,SCO_PKT_SIZE=64,SCO_PKT_NUM=0;
   enum USBEndpoint {HCI_CTRL=0,HCI_EVENT=0x81,ACL_DATA_IN=0x82,ACL_DATA_OUT=2};
@@ -85,6 +87,7 @@ private:
 
   class ACLPool
   {
+    friend struct ::WiiBtState;
   public:
     explicit ACLPool(EmulationKernel& ios) : m_ios(ios), m_queue() {}
     void Store(const u8* data, const u16 size, const u16 conn_handle);

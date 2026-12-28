@@ -21,7 +21,11 @@ u32 wii_gx_output_allocation_alignment(const WiiGx*);
 /* For verified MEMAllocFromExpHeapEx surface callers. Leaves both arguments
  * untouched on unguarded hosts or when no suitable free extent is visible. */
 bool wii_gx_output_heap_request(WiiGx*,u32 heap,u32* size,u32* alignment);
+/* Locked JKR forward allocations with inline ResTIMG. Return the expected
+ * header address for verification after the original allocator returns. */
+u32 wii_gx_output_jkr_request(WiiGx*,u32 heap,bool solid,u32* size,u32* alignment);
 int wii_gx_output_own(void*,const GcnllrNativeGxCopy*);
+int wii_gx_output_epoch(void*,u32,u32,u64*);
 int wii_gx_output_pending(void*,u32,u32);
 int wii_gx_output_prepare(void*,u32,u32);
 int wii_gx_output_present(WiiGx*,u32,u32,u32,u32);

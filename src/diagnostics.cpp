@@ -73,13 +73,14 @@ extern "C" void wii_diagnostics_input(u64 cycles,u32 remote,const WiiBluetoothIn
  const auto& before=previous[remote];
  if(have_previous[remote] && before.buttons==in->buttons && before.pointer_x==in->pointer_x &&
     before.pointer_y==in->pointer_y && before.pointing==in->pointing && before.present==in->present &&
-    before.pairing==in->pairing && std::equal(before.accel,before.accel+3,in->accel) &&
+    before.pairing==in->pairing && before.ir_pose==in->ir_pose && std::equal(before.accel,before.accel+3,in->accel) &&
     wii_nunchuk_equal(&before.nunchuk,&in->nunchuk))return;
  std::ostringstream value;
  value<<in->buttons<<' '<<in->pointer_x<<' '<<in->pointer_y<<' '<<in->pointing<<' '<<in->present<<' '<<in->pairing;
  for(auto a:in->accel)value<<' '<<a;
  value<<' '<<in->nunchuk.attached<<' '<<unsigned(in->nunchuk.stick_x)<<' '<<unsigned(in->nunchuk.stick_y)<<' '<<unsigned(in->nunchuk.buttons);
  for(auto a:in->nunchuk.accel)value<<' '<<a;
+ if(in->ir_pose)value<<' '<<unsigned(in->ir_pose);
  const auto body=value.str();
  const auto line="I "+std::to_string(cycles)+" "+std::to_string(remote)+" "+body+"\n";
  // This diagnostic event log is bounded; it is not a save state or a promise

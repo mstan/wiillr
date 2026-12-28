@@ -47,8 +47,13 @@ void wii_audio_stop(void);
  * stream, not a reset or discontinuity. Keep PCM queued on pause. */
 typedef enum { WII_AUDIO_HOLD_SIMULATION=1, WII_AUDIO_HOLD_SETTINGS=2 } WiiAudioHold;
 bool wii_audio_hold(WiiAudioHold owner,bool active);
-/* WiiDsp output sink. `bytes` is normally one 32-byte AID block. */
+/* WiiDsp output sink. Optional user points to the current IOS Bluetooth
+ * device pointer. `bytes` is normally one 32-byte AID block. */
 void wii_audio_submit_be_s16(void* user,const uint8_t* samples,uint32_t bytes);
+/* Producer thread only. Read up to frames of mono 32 kHz PCM for Remote
+ * index 0..3 after speaker volume. Return frames consumed, no padding. */
+struct WiiBluetooth;
+uint32_t wii_bluetooth_read_speaker(struct WiiBluetooth*,uint32_t index,int16_t* mono,uint32_t frames);
 /* Big-endian R/L -> native-endian interleaved L/R signed 16-bit. */
 uint32_t wii_audio_convert_be_s16(int16_t* dst,const uint8_t* src,uint32_t bytes);
 /* Publish the last partial block before a VI wait. Returns the live
@@ -57,6 +62,9 @@ double wii_audio_release_field(void);
 void wii_audio_get_stats(WiiAudioStats* out);
 /* Live host gain, 0..100. Never changes guest PCM, capture or counters. */
 bool wii_audio_set_volume(uint32_t percent);
+/* Producer thread only. Zero pad ID selects the regular audio fallback. */
+void wii_audio_remote_fallback(bool allowed);
+void wii_audio_remote_pad(uint32_t index,uint32_t id);
 
 #ifdef __cplusplus
 }

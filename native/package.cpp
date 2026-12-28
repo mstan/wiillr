@@ -177,6 +177,58 @@ struct Created {
         for(auto i=paths.rbegin();i!=paths.rend();++i) {std::error_code error;fs::remove(*i,error);}
     }
 };
+// Standalone games can open NWC24 before checking network availability.
+// Initialize the local indices normally created by the system menu. Layouts
+// follow IOS/Network/KD's configuration, download and mail records and
+// the SDK's readers.
+// Leave the account unregistered, with no messages, URLs or scheduled jobs.
+template<class Write>
+void fresh_wc24(const Write& write) {
+    const auto put32=[](std::string& data,size_t at,uint32_t word) {
+        for(unsigned i=0;i<4;++i)data[at+i]=char(word>>(24-8*i));
+    };
+    const auto record=[&](size_t size,const char* magic,uint32_t version) {
+        std::string bytes(size,'\0');
+        bytes.replace(0,4,magic,4);put32(bytes,4,version);
+        return bytes;
+    };
+    auto config=record(1024,"WcCf",8);
+    uint32_t sum=0;
+    for(size_t i=0;i<config.size()-4;++i)sum+=uint32_t(uint8_t(config[i]))<<(24-8*(i%4));
+    put32(config,config.size()-4,sum);
+    write("shared2/wc24/nwc24msg.cfg",config);
+    write("shared2/wc24/nwc24msg.cbk",config);
+
+    constexpr unsigned friends=100;
+    auto list=record(64+friends*(8+320),"WcFl",2);
+    put32(list,8,friends);
+    write("shared2/wc24/nwc24fl.bin",list);
+    write("shared2/wc24/nwc24fls.bin",record(0x800,"WcFs",2));
+
+    constexpr unsigned slots=127;
+    auto mail=record(128*(1+slots),"WcTf",4);
+    put32(mail,12,slots);
+    put32(mail,20,uint32_t(mail.size()));
+    put32(mail,24,1);put32(mail,28,128);
+    for(const char* name:{"wc24send","wc24recv"}) {
+        const std::string base=std::string("shared2/wc24/mbox/")+name;
+        write(base+".ctl",mail);
+        write(base+".mbx",std::string{});
+    }
+
+    // The first 0x800 bytes contain the header and one 16-byte record
+    // per slot. Each unused detail entry retains its own big-endian index.
+    constexpr unsigned jobs=120;
+    auto downloads=record(0x800+jobs*0x200,"WcDl",1);
+    downloads[0x11]=char(jobs); // SDK's upper bound for record indices
+    downloads[0x13]=1;          // one reserved mail slot, no active mail
+    downloads[0x15]=char(jobs); // detail entry capacity
+    for(unsigned i=0;i<jobs;++i) {
+        const size_t at=0x800+i*0x200;
+        downloads[at+1]=char(i);downloads[at+2]=char(0xff);
+    }
+    write("shared2/wc24/nwc24dl.bin",downloads);
+}
 void fresh_profile(const fs::path& destination,uint64_t title,unsigned local_uid) {
     if(fs::exists(destination)) {
         need(fs::is_directory(destination) && !linked(destination) && marked(destination),"Existing game profile is invalid; no files were replaced");
@@ -202,6 +254,7 @@ void fresh_profile(const fs::path& destination,uint64_t title,unsigned local_uid
     for(unsigned n=0;n<8;++n)uid[n]=static_cast<unsigned char>(title>>(56-8*n));
     for(unsigned n=0;n<4;++n)uid[8+n]=static_cast<unsigned char>(local_uid>>(24-8*n));
     write("sys/uid.sys",std::string(reinterpret_cast<const char*>(uid),sizeof uid));
+    fresh_wc24(write);
     const std::pair<const char*,unsigned char> entries[]={{"IPL.LNG",1},{"IPL.SND",1},{"IPL.AR",1},{"IPL.E60",1},{"IPL.PGS",0},{"BT.BAR",1},{"BT.MOT",1},{"BT.SPKV",88}};
     struct Setting {const char* name;unsigned type;std::string data;};
     std::vector<Setting> settings;

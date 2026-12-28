@@ -33,6 +33,8 @@ typedef struct {
     bool scripted_input; /* setup owns input until the explicit review handoff */
     /* Last completed eager display-copy destination. Observation metadata only;
      * it does not select VI scanout or publish a presented frame. */
+    /* Requests run only after every native continuation has unwound. */
+    int state_request,state_result;
     u32 copy_address,copy_width,copy_height,copy_stride;
 } WiiGx;
 /* Optional four-player host input. The callback returns PRESENT=1/FOCUSED=2;
@@ -42,12 +44,16 @@ typedef struct {
 #define WIILLR_GX_INPUT_FOCUSED 2u
 typedef unsigned (*WiiGxPlayerInput)(void*,unsigned,GcnllrPad*);
 bool wii_gx_set_player_input(WiiGx*,WiiGxPlayerInput,void*);
+/* Optional P1 motion profile owns the pointer and gestures once per field. */
+typedef void (*WiiGxMotionInput)(WiiGx*,WiiBluetoothInput*,const GcWiiNativePoll*,bool);
+bool wii_gx_set_motion_input(WiiGx*,WiiGxMotionInput,void (*release)(void),float (*scale)(const CPUState*));
+void wii_gx_release_host_pointer(WiiGx*);
 #ifdef GC_WII_NATIVE_INTERPOLATION_ABI
 bool wii_gx_set_interpolation(WiiGx*,u32 hz);
 void wii_gx_interpolation_stats(const WiiGx*,GcWiiNativeInterpolationStats*);
 #endif
 void wii_gx_fit_extent(const WiiGx*,unsigned width,unsigned height);
-bool wii_gx_console_view(WiiGx*,bool wide,unsigned ir_width,unsigned ir_height);
+bool wii_gx_console_view(WiiGx*,bool wide,unsigned ir_width,unsigned ir_height,unsigned center_y,bool absolute);
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx*,uint16_t x,uint16_t y);
 bool wii_gx_start(WiiGx*,WiiMachine*,CPUState*,const char* library,const char* data,const char* cache);
 enum {WII_GX_SERVICE_PERIOD=16384u};

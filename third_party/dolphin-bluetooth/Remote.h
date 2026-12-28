@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // wiillr's bounded base Wii Remote report source, adapted from EmuSubroutines.
 #pragma once
+struct WiiBtState;
 #include "port.h"
 #include "wiillr/bluetooth.h"
 #include "Encryption.h"
 namespace WiimoteCommon {
 class NativeRemote final:public HIDWiimote {
+  friend struct ::WiiBtState;
 public:
   NativeRemote();
   void SetInput(const WiiBluetoothInput& value){if(input.nunchuk.attached!=value.nunchuk.attached)ResetNunchuk();input=value;}
@@ -15,6 +17,7 @@ public:
   void PrepareInput(WiimoteEmu::DesiredWiimoteState*,SensorBarState) override;
   void Update(const WiimoteEmu::DesiredWiimoteState&) override;
   void InterruptDataOutput(const u8*,u32) override;
+  u32 ReadSpeaker(int16_t* mono,u32 frames);
   ButtonData GetCurrentlyPressedButtons() override{return {u16(input.buttons&ButtonData::BUTTON_MASK)};}
 private:
   void Emit(const u8* data,u32 size){if(callback)callback(0xa1,data,size);}
@@ -29,6 +32,14 @@ private:
   WiimoteEmu::DesiredWiimoteState state;
   std::array<u8,0x1700> eeprom{};
   std::array<u8,256> camera{},speaker_registers{};
+  // Playback shares the 32 kHz AI timeline, not a second host device.
+  struct Speaker {
+    int predictor=0,step=127,previous=0;
+    u32 phase=0,head=0,count=0;
+    std::array<int16_t,2048> pcm{};
+    bool announced=false,signal_seen=false;
+  } sound;
+  void SpeakerData(const u8* data,u32 size);
   std::array<u8,256> extension{};
   WiimoteEmu::EncryptionKey extension_key{};
   bool extension_key_dirty=true,extension_attached=false;

@@ -52,6 +52,10 @@ static struct {
     WiiGx* owner;
     CPUState* cpu;
     WiiGxPlayerInput poll;
+    WiiGxMotionInput motion;
+    float (*scale)(const CPUState*);
+    float current_scale;
+    void (*release)(void);
     void* user;
     WiiBluetoothInput input[3];
     bool sent[3],active;
@@ -82,7 +86,8 @@ void wii_gx_interpolation_stats(const WiiGx* g,GcWiiNativeInterpolationStats* st
 #endif
 static const WiiGx* wide_console;
 static const WiiGx* calibrated_console;
-static unsigned camera_width,camera_height;
+static unsigned camera_width,camera_height,camera_center_y;
+static bool camera_absolute;
 static struct {
     const WiiGx* owner;
     unsigned width,height;
@@ -94,6 +99,9 @@ static struct {
 void wii_gx_fit_extent(const WiiGx* gx,unsigned width,unsigned height) {
     if(!gx || !width || !height || width>16384 || height>16384)return;
     fit_view.owner=gx;fit_view.width=width;fit_view.height=height;fit_view.pending=true;
+}
+float wii_gx_visible_width(const WiiGx* gx) {
+    return gx==fit_view.owner && fit_view.x>0.f && fit_view.x<1.f?1.f/fit_view.x:1.f;
 }
 static bool apply_fit(WiiGx* gx) {
     if(gx!=fit_view.owner || !fit_view.pending)return true;
@@ -113,14 +121,20 @@ static uint16_t unframe(uint16_t pixel,float fraction) {
     const float v=((float)pixel-32767.5f)/fraction+32767.5f;
     return (uint16_t)(v<0?0:v>65535?65535:v+0.5f);
 }
-bool wii_gx_console_view(WiiGx* gx,bool wide,unsigned ir_width,unsigned ir_height) {
+bool wii_gx_console_view(WiiGx* gx,bool wide,unsigned ir_width,unsigned ir_height,unsigned center_y,bool absolute) {
     if(!gx || !gx->library)return false;
     const GcWiiNativeDisplayGetApi get=(GcWiiNativeDisplayGetApi)wii_gx_extension(gx,"gc_wii_native_display_get_api");
     const GcWiiNativeDisplayApi* display=get?get(GC_WII_NATIVE_DISPLAY_ABI):NULL;
     if(!display || !display->set_aspect(wide?16:4,wide?9:3))return false;
+#if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
+    typedef int (*FrameProjection)(float,float);
+    const FrameProjection frame=(FrameProjection)wii_gx_extension(gx,"gc_wii_native_gx_frame_projection");
+    if(!frame || !frame(WIILLR_FRAME_PROJECTION))return false;
+#endif
     wide_console=wide?gx:NULL;
     calibrated_console=ir_width && ir_height?gx:NULL;
-    camera_width=ir_width;camera_height=ir_height;
+    camera_width=ir_width;camera_height=ir_height;camera_center_y=center_y;
+    camera_absolute=absolute;
     return true;
 }
 WiiPointerCamera wii_gx_mouse_camera(const WiiGx* gx,uint16_t x,uint16_t y) {
@@ -130,10 +144,17 @@ WiiPointerCamera wii_gx_mouse_camera(const WiiGx* gx,uint16_t x,uint16_t y) {
          * transform identical for the physical and diagnostic pointer. */
         return (WiiPointerCamera){
             (uint16_t)(512+camera_width/2-((u32)x*camera_width+32767)/65535),
-            (uint16_t)(384-camera_height/2+((u32)y*camera_height+32767)/65535)};
+            (uint16_t)(camera_center_y-camera_height/2+((u32)y*camera_height+32767)/65535)};
     }
     const bool widescreen=(gx && wide_console==gx) || product_gx_widescreen(gx);
     return wii_pointer_camera_view(x,y,widescreen);
+}
+void wii_gx_release_host_pointer(WiiGx* g) {
+    if(g && players.owner==g && players.release)players.release();
+}
+bool wii_gx_set_motion_input(WiiGx* g,WiiGxMotionInput motion,void (*release)(void),float (*scale)(const CPUState*)) {
+    if(!g || players.owner!=g)return false;
+    players.scale=scale;players.current_scale=1.f;players.motion=motion;players.release=release;return true;
 }
 bool wii_gx_set_player_input(WiiGx* g,WiiGxPlayerInput poll,void* user) {
     if(!g || (players.owner && players.owner!=g))return false;
@@ -150,14 +171,20 @@ bool wii_gx_set_player_input(WiiGx* g,WiiGxPlayerInput poll,void* user) {
     memset(&players,0,sizeof players);players.owner=g;players.cpu=g->cpu;players.poll=poll;players.user=user;
     g->input_sent=false; /* Rebind publishes P1 even after the legacy poll ran. */
     for(unsigned i=0;i<3;++i)players.input[i]=(WiiBluetoothInput){0,{512,512,616},512,384,false,false,false};
+    if(g==calibrated_console && camera_absolute) {
+        g->input.pointer_x=512;g->input.pointer_y=(u16)camera_center_y;
+        for(unsigned i=0;i<3;++i)players.input[i].pointer_y=(u16)camera_center_y;
+    }
     for(unsigned i=0;i<3;++i)players.input[i].nunchuk=g->input.nunchuk;
     return true;
 }
 static bool release_players(WiiGx* g,bool disconnect) {
     if(players.owner!=g || players.cpu!=g->cpu)return true;
+    wii_gx_release_host_pointer(g);
     for(unsigned index=0;index<4;++index) {
         WiiBluetoothInput* input=index?&players.input[index-1]:&g->input;
         input->buttons=0;input->pointing=false;input->pairing=false;
+        input->accel[0]=input->accel[1]=512;input->accel[2]=616;input->ir_pose=0;
         if(input->nunchuk.attached)input->nunchuk=wii_nunchuk_neutral();
         if(disconnect)input->present=false;
         if(g->machine->ios.bluetooth && !wii_bluetooth_set_input_indexed(g->machine->ios.bluetooth,index,input))return false;
@@ -189,25 +216,37 @@ static bool poll_players(WiiGx* g,GcWiiNativePoll* status,bool native_keyboard) 
             wii_remote_host_controls(&next,&pads[index],product_gx_sideways(g));
             int x=(int)next.pointer_x-((int)pads[index].substick_x-128)/16;
             int y=(int)next.pointer_y-((int)pads[index].substick_y-128)/16;
+            if(g==calibrated_console && camera_absolute) {
+                /* A stick can keep travelling past the visible cursor.
+                 * Use the same inclusive IR edges as a screen pointer. */
+                const WiiPointerCamera top_left=wii_gx_mouse_camera(g,0,0);
+                const WiiPointerCamera bottom_right=wii_gx_mouse_camera(g,65535,65535);
+                if(x<bottom_right.x)x=bottom_right.x;
+                if(x>top_left.x)x=top_left.x;
+                if(y<top_left.y)y=top_left.y;
+                if(y>bottom_right.y)y=bottom_right.y;
+            }
             next.pointer_x=(u16)(x<0?0:x>1023?1023:x);next.pointer_y=(u16)(y<0?0:y>767?767:y);
             if(pads[index].substick_x<112 || pads[index].substick_x>144 || pads[index].substick_y<112 || pads[index].substick_y>144) {
                 next.pointing=true;if(!index)g->mouse_active=false;
-            } else if(!index && status->pointer.valid) {
+            } else if(!index && !players.motion && status->pointer.valid) {
                 const WiiPointerCamera point=wii_gx_mouse_camera(g,status->pointer.x,status->pointer.y);
                 next.pointer_x=point.x;next.pointer_y=point.y;next.pointing=true;g->mouse_active=true;
             } else if(!index && g->mouse_active)next.pointing=false;
-            if(!index && status->pointer.valid) {
+            if(!index && !players.motion && status->pointer.valid) {
                 if(status->pointer.buttons&1)next.buttons|=0x800;
                 if(status->pointer.buttons&2)next.buttons|=0x400;
                 if(status->pointer.buttons&4)next.buttons|=0x8000;
             }
             next.pairing=!next.nunchuk.attached && (pads[index].buttons&0x20)!=0;
         } else {next.pointing=false;if(!index)g->mouse_active=false;}
+        if(!index && players.motion)players.motion(g,&next,status,focused);
         wii_home_menu_mod_filter(&g->machine->ios,&next);
         if(g->machine->ios.bluetooth) {
             if(present && (!*sent || !prior->present) && !wii_bluetooth_pair_remote(g->machine->ios.bluetooth,index))return false;
             if(!*sent || next.buttons!=prior->buttons || next.pointer_x!=prior->pointer_x ||
                next.pointer_y!=prior->pointer_y || next.pointing!=prior->pointing ||
+               next.ir_pose!=prior->ir_pose || memcmp(next.accel,prior->accel,sizeof next.accel) ||
                next.present!=prior->present || next.pairing!=prior->pairing || !wii_nunchuk_equal(&next.nunchuk,&prior->nunchuk)) {
                 if(!wii_bluetooth_set_input_indexed(g->machine->ios.bluetooth,index,&next))return false;
             }
@@ -262,7 +301,11 @@ static int fifo(void* user,const u8* bytes,u32 size) {WiiGx* g=user;return g->ap
 static int peek(void* user,u32 depth,u16 x,u16 y,u32* value) {
     WiiGx* g=user;return g->api && g->api->peek && g->api->peek(depth,x,y,value);
 }
-static void drain(void* user) {WiiGx* g=user;if(!g->api->drain())g->cpu->halted=true;}
+static void drain(void* user) {
+    WiiGx* g=user;
+    if(!gcn_fifo_stream_submit(&g->machine->gx_stream,g,fifo) || !g->api->drain())
+        g->cpu->halted=true;
+}
 bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const char* data,const char* cache) {
     memset(g,0,sizeof *g);g->machine=m;g->cpu=cpu;
     g->scripted_input=getenv("WIILLR_INPUT_SCRIPT")!=NULL;
@@ -302,6 +345,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
 #if WIILLR_NATIVE_OUTPUT
     if(wii_gx_output_open(g)) {
         config.own_copy=wii_gx_output_own;config.pending_read=wii_gx_output_pending;config.prepare_read=wii_gx_output_prepare;
+        if(g->api->capabilities&GCNLLR_NATIVE_GX_SERIAL_RAM_WRITES)
+            config.memory_epoch=wii_gx_output_epoch;
     } else fprintf(stderr,"Native output ownership unavailable; retaining eager copy floor\n");
 #endif
     if(!g->api->start(&config)) {wii_gx_stop(g);return false;}
@@ -341,7 +386,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
     /* The current unowned synchronous renderer publishes on this machine
      * thread. Deferred providers need memory ownership before idle admission. */
     m->idle_memory_serial=(g->api->capabilities&GCNLLR_NATIVE_GX_SERIAL_RAM_WRITES)!=0;
-    m->gx_fifo=fifo;m->gx_peek=peek;m->gx_user=g;gcn_gp_set_drain_hook(&m->gp,drain,g);return true;
+    if(wii_machine_private_gather(m))m->gp.stream=&m->gx_stream;
+    m->gx_fifo=fifo;m->gx_peek=g->api->peek?peek:NULL;m->gx_user=g;gcn_gp_set_drain_hook(&m->gp,drain,g);return true;
 }
 bool wii_gx_tick(WiiGx* g) {
     if(!g->api)return true;
@@ -352,6 +398,17 @@ bool wii_gx_tick(WiiGx* g) {
 #endif
     if(g->api->service && !g->api->service())return false;
     if(g->machine->fields!=g->scanouts) {
+#if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
+        if(players.owner==g && players.scale) {
+            const float scale=players.scale(g->cpu);
+            if(scale!=players.current_scale) {
+                typedef int (*CornerFrame)(float);
+                const CornerFrame set=(CornerFrame)wii_gx_extension(g,"gc_wii_native_gx_corner_frame");
+                if(!set || !set(scale))return false;
+                players.current_scale=scale;
+            }
+        }
+#endif
         if(!apply_fit(g)) {fprintf(stderr,"Failed to update the Wii scene projection\n");return false;}
         g->scanouts=g->machine->fields;
         u32 address,width,height,stride;
@@ -446,8 +503,11 @@ bool wii_gx_tick(WiiGx* g) {
     return !status.failed;
 }
 void wii_gx_stop(WiiGx* g) {
+    if(g->machine && g->machine->gx_user==g && g->machine->gx_stream.size && !g->cpu->halted)
+        drain(g);
     if(g==poll_owner){live_poll=NULL;poll_owner=NULL;}
     (void)release_players(g,true);
+    wii_gx_release_host_pointer(g);
     if(players.owner==g)memset(&players,0,sizeof players);
     wii_keyboard_host_reset();
     if(g->host_input_stop)g->host_input_stop(g->host_input_user);
@@ -463,7 +523,7 @@ void wii_gx_stop(WiiGx* g) {
     if(g==calibrated_console)calibrated_console=NULL;
     g->video=NULL;g->presentation=NULL;g->resolution=NULL;
     product_gx_stop();
-    if(g->machine) {g->machine->gx_fifo=NULL;g->machine->gx_peek=NULL;g->machine->gx_user=NULL;gcn_gp_set_drain_hook(&g->machine->gp,NULL,NULL);}
+    if(g->machine) {g->machine->gp.stream=NULL;g->machine->gx_fifo=NULL;g->machine->gx_peek=NULL;g->machine->gx_user=NULL;gcn_gp_set_drain_hook(&g->machine->gp,NULL,NULL);}
     if(!wii_gx_output_close(g)) {
         fprintf(stderr,"Could not materialize native output at shutdown\n");
         if(g->cpu)g->cpu->halted=true;
@@ -485,29 +545,71 @@ void wii_gx_stop(WiiGx* g) {
  * allocator still owns locking, splitting, bookkeeping and the return value.
  * Only a product that identified the SDK layout and a surface allocation can
  * ask for this. Keep the ordinary path on small or fragmented heaps. */
-bool wii_gx_output_heap_request(WiiGx* g,u32 heap,u32* size,u32* alignment) {
+static u32 output_exp_heap_request(WiiGx* g,u32 heap,u32* size,u32* alignment,bool jkr) {
+    if(!g || !g->cpu)return 0;
     const u32 page=wii_gx_output_allocation_alignment(g);
-    if(page<=32 || (page&(page-1)) || !g || !g->cpu || !size || !alignment ||
+    if(page<=32 || (page&(page-1)) || !size || !alignment ||
        *alignment!=32 || !*size || *size>UINT32_MAX-(page-1) || (heap&3))return false;
     const u32 rounded=(*size+page-1)&~(page-1);
     u32 avail;
     const u8* header=gcn_mem_resolve(g->cpu,heap,&avail);
-    if(!header || avail<64)return false;
-    u32 block=read_be32(header+60);
+    if(!header || avail<(jkr?0x7cu:64u))return 0;
+    u32 block=read_be32(header+(jkr?0x78:60));
+    u32 best=UINT32_MAX,address=0;
     // A malformed or unusually long list only declines the optimization.
-    for(unsigned n=0;block && n<1024;n++) {
+    for(unsigned n=0;block;n++) {
+        if(n>=1024)return 0;
         if(block&3)return false;
         const u8* data=gcn_mem_resolve(g->cpu,block,&avail);
         if(!data || avail<16)return false;
         const u32 capacity=read_be32(data+4);
         if(capacity>avail-16)return false;
         const u32 gap=(0u-block-16u)&(page-1);
-        if(gap<=capacity && rounded<=capacity-gap) {
-            *size=rounded;
-            *alignment=page;
-            return true;
+        if(gap<=capacity && rounded<=capacity-gap && capacity<best) {
+            address=block+16u+gap;
+            best=capacity;
+            /* JKR uses smallest-fit unless the heap selects first-fit. */
+            if(!jkr || header[0x6a] || capacity==rounded)break;
         }
         block=read_be32(data+12);
     }
-    return false;
+    if(!address)return 0;
+    *size=rounded;
+    *alignment=page;
+    return address;
+}
+bool wii_gx_output_heap_request(WiiGx* g,u32 heap,u32* size,u32* alignment) {
+    return output_exp_heap_request(g,heap,size,alignment,false)!=0;
+}
+u32 wii_gx_output_jkr_request(WiiGx* g,u32 heap,bool solid,u32* size,u32* alignment) {
+    if(!g || !g->cpu)return 0;
+    const u32 page=wii_gx_output_allocation_alignment(g);
+    if(page<=32 || page>UINT32_MAX/2 || (page&(page-1)) || (heap&3) || !size ||
+       !alignment || *alignment!=32 || *size<=32 || *size>UINT32_MAX-2*page)return 0;
+    /* Keep the ResTIMG and the first and last payload pages separate from
+     * unrelated heap data. Its relative data offset is fixed after allocation. */
+    u32 padded=(*size-32+2*page-1)&~(page-1);
+    u32 address;
+    if(!solid) {
+        address=output_exp_heap_request(g,heap,&padded,alignment,true);
+        if(!address)return 0;
+    } else {
+        u32 available;
+        const u8* header=gcn_mem_resolve(g->cpu,heap,&available);
+        if(!header || available<0x78)return 0;
+        const u32 start=read_be32(header+0x70),limit=read_be32(header+0x74);
+        const u32 free_bytes=read_be32(header+0x6c),gap=(0u-start)&(page-1);
+        if(limit<start || free_bytes!=limit-start || gap>free_bytes || padded>free_bytes-gap)return 0;
+        address=start+gap;
+        if(!address || !gcn_mem_resolve(g->cpu,address,&available) || available<padded)return 0;
+        *alignment=page;
+    }
+    *size=padded;
+    return address;
+}
+
+const GcnllrNativeGxCheckpointApi* wii_state_renderer(WiiGx* g) {
+    GcnllrNativeGxGetCheckpointApi get=(GcnllrNativeGxGetCheckpointApi)
+        wii_gx_extension(g,"gcnllr_native_gx_get_checkpoint_api");
+    return get?get(GCNLLR_NATIVE_GX_CHECKPOINT_ABI):NULL;
 }

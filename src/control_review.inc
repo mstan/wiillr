@@ -2,7 +2,7 @@
 // Developer-only owner thread adapter for recomp-qa-panel. The shared
 // diagnostics library owns the loopback socket, endpoint and JSON protocol.
   RecompReviewServer* review=nullptr;
-  bool preparing=false,prepared=false,prepare_failed=false;
+  bool preparing=false,prepared=false,prepare_failed=false,review_routed=false,review_snapshot=false;
   uint64_t review_cycle=0,review_field=0,review_scanout=0;
   std::string review_build;
   static bool review_error(char* error,size_t size,const char* message) {
@@ -20,11 +20,30 @@
     cfg.prepare_case=[](void* p,const char*,const char*,const char* args,char* error,size_t size) {
       auto& c=*static_cast<WiiControl*>(p);
       uint64_t title=0;
-      if(recomp_review_json_uint64(args,"title",&title)!=1 || title!=c.gx->title ||
-         recomp_review_json_uint64(args,"field",&c.review_field)!=1 || !c.review_field ||
+      if(recomp_review_json_uint64(args,"title",&title)!=1 || title!=c.gx->title)
+        return review_error(error,size,"Invalid review title");
+      // A development driver can prepare a live scenario through the
+      // loopback controls. Keep the window hidden until its validated
+      // field and current VI buffer agree, as for a recording.
+      uint64_t routed=0;
+      if(recomp_review_json_uint64(args,"routed",&routed)==1 && routed==1) {
+        if(!c.server || !c.paused)
+          return review_error(error,size,"Scene preparation requires paused controls");
+        c.preparing=true;c.review_routed=true;
+        return true;
+      }
+      if(recomp_review_json_uint64(args,"field",&c.review_field)!=1 || !c.review_field ||
          recomp_review_json_uint64(args,"scanout",&c.review_scanout)!=1 ||
-         recomp_review_json_uint64(args,"until",&c.review_cycle)!=1 || c.review_cycle<=c.cpu->cycles)
+         recomp_review_json_uint64(args,"until",&c.review_cycle)!=1 || !c.review_cycle)
         return review_error(error,size,"Invalid title or input destination");
+      // This callback runs during control creation, before the machine
+      // owner loads the state. Validate it at the first paused poll.
+      const char* state=std::getenv("WIILLR_REVIEW_STATE");
+      if(state && *state){
+        c.review_snapshot=true;
+        c.preparing=true;c.stop_at=0;return c.set_paused(true);
+      }
+      if(c.review_cycle<=c.cpu->cycles)return review_error(error,size,"Input destination already passed");
       c.start_interval();
       if(!c.set_paused(false))return review_error(error,size,"Could not start the audio device");
       c.preparing=true;c.stop_at=c.review_cycle;
@@ -72,12 +91,14 @@
     if(!review)throw std::runtime_error(*error?error:"Review listener unavailable");
   }
   void poll_review() {
-    if(preparing && paused && cpu->cycles>=review_cycle) {
+    if(preparing && !review_routed && paused && (review_snapshot || cpu->cycles>=review_cycle)) {
       preparing=false;
       // Validate the actual VI source before exposing the window. The
       // counter alone cannot distinguish an unexpected menu or dialog.
       bool matched=false;
-      if(machine->fields==review_field && gx->scanout_width && !input->buttons) {
+      const bool restored=!review_snapshot ||
+          (gx->state_result==1 && cpu->cycles==review_cycle);
+      if(restored && machine->fields==review_field && gx->scanout_width && !input->buttons) {
         try {
           const auto frame=scanout();
           matched=gcn_aot_fnv1a64(frame.bytes,frame.size)==review_scanout;
@@ -85,8 +106,12 @@
           std::fprintf(stderr,"review scanout unavailable: %s\n",e.what());
         }
       }
-      if(!matched || !gx->host_review(gx->host_input_user,true,100)) {
-        std::fprintf(stderr,"review: opening scene or window handoff failed\n");
+      const char* hidden=std::getenv("WIILLR_REVIEW_HIDDEN");
+      const bool show=!(hidden && std::string_view(hidden)=="1");
+      if(!matched || !gx->host_review(gx->host_input_user,show,show?100:0)) {
+        std::fprintf(stderr,"review: %s (restore=%d, field=%llu, buttons=%x)\n",
+                     matched?"window handoff failed":"opening scene mismatch",int(restored),
+                     (unsigned long long)machine->fields,unsigned(input->buttons));
         prepare_failed=true;
       } else {
         *input_pending=false;gx->scripted_input=false;gx->input_sent=false;

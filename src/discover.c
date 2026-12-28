@@ -11,12 +11,14 @@
 #include "wiillr/gx_output.h"
 #include "wiillr/gx_session.h"
 #include "wiillr/control.h"
+#include "wiillr/probe.h"
 #include "wiillr/diagnostics.h"
 #include "wiillr/host_session.h"
 #include "wiillr/guest_fault.h"
 #include "wiillr/review_hook.h"
 #ifdef RECOMP_LAUNCHER
 #include "wiillr/launcher.h"
+#include "state.h"
 #include "wiillr/package.h"
 #include <SDL3/SDL.h>
 static WiiPackage* package;
@@ -249,7 +251,9 @@ static bool turn_begin(WiiHostTurn* turn) {
     WiiMachine* machine=turn->machine;
     WiiGx* gx=turn->gx;
     WiiControl* control=turn->control;
+    if(gx->state_request)return false;
     while(!wii_control_poll(control)) {
+        if(gx->state_request)return false;
         if(wii_control_quit_requested(control) || cpu->halted || gx->quit)return false;
     }
     if(wii_control_quit_requested(control))return false;
@@ -586,6 +590,8 @@ static int run(int argc, char** argv) {
     if(argc>=3 && !strcmp(argv[argc-2],"--ios-profile")) {
         if(!strcmp(argv[argc-1],"4"))ios_profile=4;
         else if(!strcmp(argv[argc-1],"21") && WIILLR_IOS_NATIVE)ios_profile=21;
+        else if(!strcmp(argv[argc-1],"28") && WIILLR_IOS_NATIVE)ios_profile=28;
+        else if(!strcmp(argv[argc-1],"33") && WIILLR_IOS_NATIVE)ios_profile=33;
         else if(!strcmp(argv[argc-1],"35") && WIILLR_IOS_NATIVE)ios_profile=35;
         else if(!strcmp(argv[argc-1],"37") && WIILLR_IOS_NATIVE)ios_profile=37;
         else if(!strcmp(argv[argc-1],"80") && WIILLR_IOS_NATIVE)ios_profile=80;
@@ -598,10 +604,10 @@ static int run(int argc, char** argv) {
     }
     if (argc != 5 && argc != 7 && argc != 8 && argc != 10) {
 #if WIILLR_PPC_STATIC
-        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|21|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
+        fprintf(stderr,"usage: wiillr-native [--launcher|--launcher-settings|--launcher-check] ORIGINAL-DOL MAX-CYCLES MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID] [--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|80] [--disc IMAGE [COMMON-KEY]]\n");
 #else
         fprintf(stderr, "usage: wiillr-discover ORIGINAL-DOL MAX-STEPS MEM1-OUTPUT STOP-PC [DSP-ROM DSP-COEF] [NAND-PROFILE UID GID]\n"
-                        "[--gx LIB DATA CACHE] [--ios-profile 4|21|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
+                        "[--gx LIB DATA CACHE] [--ios-profile 4|21|28|33|35|37|80] [--disc IMAGE [COMMON-KEY]]\n"
                         "Discovery only; all guest instructions are interpreted. STOP-PC=0 disables.\n");
 #endif
         return 2;
@@ -781,6 +787,23 @@ static int run(int argc, char** argv) {
         fprintf(stderr,"GX needs a build-selected provider\n");wii_fs_unmount(machine.ios.fs);cpu_free(&cpu);return 2;
 #endif
     }
+#if defined(WIILLR_ARENA_SCANOUT) && defined(WIILLR_DISC_PRODUCT) && WIILLR_IOS_NATIVE && WIILLR_GX_NATIVE
+    /* Where the SDK takes consecutive framebuffers from arena low, let
+     * the original allocator start on a host page boundary. Otherwise a
+     * read of the previous buffer can retire the current GPU image. Keep
+     * IOS-reserved memory, physical bank size and the upper limit intact. */
+    if(disc_path && gx.output) {
+        const struct {u32 start,bytes,count;} layout={WIILLR_ARENA_SCANOUT};
+        const u32 page=wii_gx_output_allocation_alignment(&gx);
+        const u32 low=read_be32(cpu.ram+0x3124),high=read_be32(cpu.ram+0x3128);
+        if(low==layout.start && low>=0x90000000u && high>low && high-0x90000000u<=cpu.mem2_size &&
+           page>32 && !(page&(page-1)) && layout.bytes && !(layout.bytes%page) && layout.count>1) {
+            const u32 gap=(0u-low)&(page-1);
+            if(gap && gap<high-low && layout.count<=(high-low-gap)/layout.bytes)
+                write_be32(cpu.ram+0x3124,low+gap);
+        }
+    }
+#endif
     u8 irom[8192], coef[4096];const u8* selected_irom=NULL;const u8* selected_coef=NULL;
     if (argc == 7 || argc==10) {
         const bool hle=!strcmp(argv[5],"@hle") && !strcmp(argv[6],"@hle");
@@ -804,6 +827,7 @@ static int run(int argc, char** argv) {
     gcn_interpreter_set_cache_loop_batch_enabled(false);
     if(machine.dsp.engine && wii_audio_start(32000u)) {
         machine.dsp.output_sink=wii_audio_submit_be_s16;machine.dsp.output_rate=32000u;
+        machine.dsp.output_user=&machine.ios.bluetooth;
     }
 #if WIILLR_PPC_STATIC
     wii_native_set_stop_pc((u32)stop);
@@ -816,13 +840,17 @@ static int run(int argc, char** argv) {
     WiiBluetoothInput input_state={0};
     input_state.accel[0]=input_state.accel[1]=512;input_state.accel[2]=616;
     const char* extension=getenv("WIILLR_REMOTE_EXTENSION");
-    if(extension && !strcmp(extension,"nunchuk"))input_state.nunchuk=wii_nunchuk_neutral();
+    if(gx.input.nunchuk.attached)input_state.nunchuk=gx.input.nunchuk;
+    else if(extension && !strcmp(extension,"nunchuk"))input_state.nunchuk=wii_nunchuk_neutral();
     #if WIILLR_PPC_STATIC
     wii_diagnostics_begin(WIILLR_PPC_CATALOG_SHA);
     #else
     wii_diagnostics_begin("development");
     #endif
     WiiControl* control=wii_control_start(&cpu,&machine,&gx,&input_state,&input_pending,native_module);
+#if WIILLR_DEVELOPMENT && WIILLR_PPC_STATIC && WIILLR_FUNCTIONS
+    wii_native_probe_bind(control);
+#endif
     title_share_begin(&machine);
 #if WIILLR_DEVELOPMENT
     if((getenv("WIILLR_CONTROL_PORT") || getenv("RECOMP_REVIEW_ENDPOINT_FILE")) && !control) {
@@ -836,6 +864,10 @@ static int run(int argc, char** argv) {
     WiiHostTurn turn={.cpu=&cpu,.machine=&machine,.gx=&gx,.control=control,.inputs=inputs,
         .input_state=&input_state,.input_pending=&input_pending,.limit=limit,.sync_at=sync_at,
         .exceptions=&exceptions,.input_count=(unsigned)input_count,.sync_pending=sync_pending};
+#ifdef RECOMP_LAUNCHER
+    const char* resume_path=getenv("WIILLR_REVIEW_STATE");
+    if(resume_path && *resume_path)gx.state_request=2;else resume_path=NULL;
+#endif
     while (
 #if WIILLR_PPC_STATIC
            cpu.cycles < limit &&
@@ -844,7 +876,24 @@ static int run(int argc, char** argv) {
 #endif
            !cpu.halted && (!stop || cpu.pc != stop)) {
         u32 cia = cpu.pc;
-        if(!turn_begin(&turn))break;
+#ifdef RECOMP_LAUNCHER
+        if(gx.state_request) {
+            const bool load=gx.state_request==2;
+            turn.stopping=false;
+            if(gx.scripted_input && !load)gx.input=input_state;
+            const bool ok=wii_state_transfer(&gx,load,resume_path);
+            gx.state_result=ok?1:-1;gx.state_request=0;
+            if(!ok && resume_path && *resume_path){cpu.halted=true;break;}
+            resume_path=NULL;
+            if(load && ok) {
+                input_state=gx.input;input_pending=false;turn.input_next=turn.input_count;
+                turn.sync_pending=false;
+                wii_pacing_reset(&machine.pacing);
+            }
+            continue;
+        }
+#endif
+        if(!turn_begin(&turn)){if(gx.state_request)continue;break;}
 #if WIILLR_PPC_STATIC
         do {
 #if GCN_COST_RING_ENABLED
@@ -888,6 +937,7 @@ static int run(int argc, char** argv) {
             input_pending=true;
             continue;
         }
+        if(gx.state_request)continue;
         if(gx.quit || turn.stopping)break;
         if (cpu.exception) {
             if (exceptions < 8)

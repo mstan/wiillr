@@ -107,6 +107,7 @@ bool wii_launcher_peripherals_prepare(RecompLauncherCGameInfo* game,const char* 
         slots[i].label=i==0?"USB 1":i==1?"USB 2":"SD Card";
         slots[i].kinds=i<2?usb_kinds:sd_kinds;
         slots[i].num_kinds=i<2?3:2;
+        slots[i].keyboard_kind=i<2?WII_USB_KEYBOARD:0;
         slots[i].config.read_only=1;
     }
     slots[0].config.kind=1;

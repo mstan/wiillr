@@ -18,6 +18,7 @@
 #include "cp/cp.h"
 #include "pe/pe.h"
 #include "gp/gp.h"
+#include "gc_wii/fifo_reader.h"
 #include "gcnllr/device_domains.h"
 #include "wiillr/pacing.h"
 typedef struct {
@@ -46,6 +47,7 @@ typedef struct {
     GcnCp cp;
     GcnPe pe;
     GcnGp gp;
+    GcnFifoStream gx_stream;
     u64 gx_cpu_gather_writes,gx_cpu_gather_bytes,gx_cpu_gather_rejected;
     u64 gx_typed_writes,gx_typed_bursts,gx_empty_services;
     const char* gx_native_owner;

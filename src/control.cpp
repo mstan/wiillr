@@ -5,6 +5,8 @@
 #endif
 extern "C" {
 #include "wiillr/control.h"
+#include "wiillr/probe.h"
+#include "wiillr/gx_output.h"
 #include "wiillr/host_session.h"
 #if WIILLR_LAUNCHER_WINDOW
 #include "wiillr/launcher.h"
@@ -18,6 +20,7 @@ extern "C" {
 }
 #include <bit>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include <algorithm>
@@ -43,7 +46,11 @@ struct WiiControl {
   WiiBluetoothInput remote_inputs[3]{};
   const GcnOverlayModule* native_module;
   DiagServer* server=nullptr;
+  std::chrono::steady_clock::time_point last_reply{};
   u64 last_poll=0,stop_at=0;bool paused=false,quit=false;
+#if WIILLR_DEVELOPMENT
+#include "control_probe.inc"
+#endif
 #if WIILLR_PANEL
 #include "control_review.inc"
 #endif
@@ -63,6 +70,7 @@ struct WiiControl {
       if(!diag_server_reply(server,"{\"ok\":false,\"error\":\"invalid or unavailable command\"}"))
         control->cpu->halted=true;
     }
+    control->last_reply=std::chrono::steady_clock::now();
   }
   static u64 number(const std::string& text,int base) {
     if(text.empty() || text[0]=='-')throw std::runtime_error("invalid number");
@@ -157,7 +165,10 @@ struct WiiControl {
       cpu->halted=true;
       return false;
     }
-    if(value)stop_interval();
+    if(value) {
+      wii_gx_release_host_pointer(gx);
+      stop_interval();
+    }
     else if(paused)wii_pacing_reset(&machine->pacing);
     paused=value;
     return true;
@@ -270,6 +281,8 @@ struct WiiControl {
         << ",\"gx_resident_hits\":" << graphics.resident_texture_hits
         << ",\"gx_materializations\":" << graphics.resident_materializations
         << ",\"gx_fifo_bytes\":" << graphics.fifo_bytes
+        << ",\"gx_stream_bytes\":" << machine->gx_stream.bytes
+        << ",\"gx_stream_submissions\":" << machine->gx_stream.submissions
         << ",\"gx_live_polls\":" << wii_gx_live_polls(gx)
         << ",\"gx_draws\":" << graphics.draws
         << ",\"gx_display_copies\":" << graphics.display_copies
@@ -306,7 +319,10 @@ struct WiiControl {
   std::string command(const std::string& line) {
     std::istringstream stream(line);std::vector<std::string> args;std::string word;
     while(stream>>word)args.push_back(word);if(args.empty())throw std::runtime_error("command required");
-    if((args[0]=="remote" && (args.size()==3 || args.size()==8)) ||
+#if WIILLR_DEVELOPMENT
+    if(args[0]=="probe")return probe_command(args);
+#endif
+    if((args[0]=="remote" && (args.size()==3 || args.size()==8 || args.size()==12)) ||
        (args[0]=="nunchuk" && (args.size()==5 || args.size()==8))) {
       const auto index=number(args[1],10);if(index>=4)throw std::runtime_error("Remote index must be 0..3");
       WiiBluetoothInput value=index?remote_inputs[index-1]:*input;
@@ -314,10 +330,22 @@ struct WiiControl {
       if(args[0]=="remote") {
         const auto buttons=number(args[2],16);if(buttons&~0x9f1fu)throw std::runtime_error("invalid buttons");
         value.buttons=u16(buttons);
-        if(args.size()==8) {
+        if(args.size()>=8) {
           const auto x=number(args[3],10),y=number(args[4],10),point=number(args[5],10),present=number(args[6],10),pair=number(args[7],10);
           if(x>1023 || y>767 || point>1 || present>1 || pair>1)throw std::runtime_error("invalid pointer/presence");
           value.pointer_x=u16(x);value.pointer_y=u16(y);value.pointing=point;value.present=present;value.pairing=pair;
+        }
+        // The optional tail matches the Remote accelerometer and packed
+        // IR roll/depth recorded by motion input. Publish one whole report.
+        if(args.size()==12) {
+          for(unsigned n=0;n<3;++n) {
+            const auto accel=number(args[8+n],10);
+            if(accel>1023)throw std::runtime_error("invalid Remote acceleration");
+            value.accel[n]=u16(accel);
+          }
+          const auto pose=number(args[11],10);
+          if(pose>255 || (pose&15)==8 || (pose>>4)==8)throw std::runtime_error("invalid IR pose");
+          value.ir_pose=u8(pose);
         }
       } else {
         const auto x=number(args[2],10),y=number(args[3],10),buttons=number(args[4],16);
@@ -346,6 +374,19 @@ struct WiiControl {
 #endif
     std::string product_result;
     if(product_command(args,product_result))return product_result;
+#if WIILLR_PANEL
+    if(args[0]=="review" && args.size()==4 && args[1]=="show") {
+      if(!review || !preparing || !review_routed || !paused || !machine->fields ||
+         probe.queued || probe.count || probe.busy || stop_at)
+        throw std::runtime_error("Review scene is not at a clean pause");
+      review_field=number(args[2],10);
+      review_scanout=number(args[3],16);
+      if(!review_field || !review_scanout || review_field!=machine->fields)
+        throw std::runtime_error("Review scene field mismatch");
+      review_routed=false;
+      return "{\"ok\":true}";
+    }
+#endif
     if(args[0]=="status" && args.size()==1) {
       const auto dsp=machine->dsp.engine?gcn_dsp_engine_stats(machine->dsp.engine):GcnDspEngineStats{};
       return "{\"ok\":true,\"title\":"+std::to_string(gx->title)+",\"cycles\":"+std::to_string(cpu->cycles)+",\"pc\":"+std::to_string(cpu->pc)+
@@ -420,6 +461,15 @@ struct WiiControl {
       machine->ios.kd_utc_cycles=UINT64_MAX;
       return "{\"ok\":true}";
     }
+#if WIILLR_LAUNCHER_WINDOW
+    if(args[0]=="state" && args.size()==2) {
+      if(args[1]=="status")return std::string("{\"ok\":true,\"result\":")+std::to_string(gx->state_request?0:gx->state_result)+"}";
+      if(!paused || gx->state_request || (args[1]!="save" && args[1]!="load"))
+        throw std::runtime_error("pause before save or load");
+      gx->state_request=args[1]=="load"?2:1;stop_at=0;
+      return "{\"ok\":true,\"queued\":true}";
+    }
+#endif
     if(args[0]=="until" && args.size()==2) {
       const auto target=number(args[1],10);
       if(target<=cpu->cycles || target-cpu->cycles>50000000000ull)
@@ -452,6 +502,14 @@ struct WiiControl {
       }
       *input=value;*input_pending=true;return "{\"ok\":true}";
     }
+#if WIILLR_DEVELOPMENT
+    if(args[0]=="rso" && args.size()==2) {
+      char result[16384];
+      if(!paused || !probe.module_sample || !probe.module_sample(unsigned(number(args[1],10)),result,sizeof result))
+        throw std::runtime_error("Pause at a valid module slot");
+      return result;
+    }
+#endif
     if(args[0]=="read" && args.size()==3) {
       const auto address=number(args[1],16),size=number(args[2],10);auto* data=memory(address,size);
       return "{\"ok\":true,\"data\":\""+hex(data,size)+"\"}";
@@ -544,7 +602,8 @@ extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx
     if(text) {
       const auto port=WiiControl::number(text,10);if(!port || port>65535)throw std::runtime_error("port");
       control->server=diag_server_create(u16(port));
-      if(!control->server || !diag_server_protocol(control->server,1024,64u*1024u*1024u,nullptr,nullptr) ||
+      if(!control->server || !diag_server_client_limit(control->server,2) ||
+         !diag_server_protocol(control->server,1024,64u*1024u*1024u,nullptr,nullptr) ||
          !diag_server_raw_handler(control->server,WiiControl::dispatch,control.get()))
         throw std::runtime_error("listen");
       std::fprintf(stderr,"wiillr loopback control port=%u\n",unsigned(port));
@@ -553,7 +612,13 @@ extern "C" WiiControl* wii_control_start(CPUState* cpu,WiiMachine* machine,WiiGx
     control->native_module=native_module;
     if(std::getenv("WIILLR_CONTROL_PAUSED") && std::string(std::getenv("WIILLR_CONTROL_PAUSED"))=="1" &&
        !control->set_paused(true))return nullptr;
-    for(auto& source:control->remote_inputs){source=*input;source.buttons=0;source.present=false;}
+    // Only an explicit extension override applies to every Remote. A
+    // launcher motion profile supplies P1's Nunchuk independently.
+    const char* extension=std::getenv("WIILLR_REMOTE_EXTENSION");
+    for(auto& source:control->remote_inputs) {
+      source=*input;source.buttons=0;source.present=false;
+      if(!extension || std::string_view(extension)!="nunchuk")source.nunchuk={};
+    }
 #if WIILLR_PANEL
     if(std::getenv("RECOMP_REVIEW_ENDPOINT_FILE"))control->start_review();
 #endif
@@ -589,10 +654,37 @@ extern "C" bool wii_control_poll(WiiControl* control) {
   control->last_poll=control->cpu->cycles;
   try{control->pump();}catch(...){control->cpu->halted=true;return true;}
   if(control->quit && control->server && diag_server_pending_output(control->server))return false;
-  if(control->paused){paused_host_events(control);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  if(control->paused) {
+    paused_host_events(control);
+    // A one-millisecond sleep can take an entire Windows timer tick.
+    // Keep adjacent inspector reads responsive, then idle normally.
+    if(control->server && (diag_server_pending_output(control->server) ||
+        std::chrono::steady_clock::now()-control->last_reply<std::chrono::microseconds(300)))
+      std::this_thread::yield();
+    else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   return !control->paused;
 }
 extern "C" void wii_control_stop(WiiControl* control){delete control;}
+#if WIILLR_DEVELOPMENT
+extern "C" WiiEntryProbe* wii_control_probe(WiiControl* control,bool (*select_entry)(u32)) {
+  if(!control || !control->server)return nullptr;
+  control->probe.control=control;
+  control->probe.select=select_entry;
+  return &control->probe;
+}
+extern "C" bool wii_control_hit(WiiEntryProbe* probe,bool stop,u32 pc,u32 lr,u32 thread,const u32* gpr) {
+  WiiControl* control=probe->control;
+  control->record_entry(pc,lr,thread,gpr);
+  if(!stop)return true;
+  control->stop_at=0;
+  if(!control->set_paused(true))return false;
+  probe->stopped=true;
+  while(!wii_control_poll(control) && !control->cpu->halted) {}
+  probe->stopped=false;
+  return !control->quit && !control->cpu->halted;
+}
+#endif
 extern "C" u64 wii_control_deadline(const WiiControl* control,u64 deadline) {
   return control && control->stop_at?std::min(deadline,control->stop_at):deadline;
 }

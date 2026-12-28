@@ -123,7 +123,24 @@ namespaces. Its preparation receipt is not a runtime acceptance result.
 wiillr prepare --capture "verified discovery" --work-root "new prepared catalog"
 wiillr prepare --dol "original.dol" --work-root "new DOL catalog"
 wiillr prepare --catalog "verified prepared catalog" --work-root "new combined catalog"
+wiillr prepare --catalog "base catalog" --disc-trace game.log misses.jsonl pages --work-root "extended catalog"
 ```
+
+For dynamically loaded disc code, start the original disc in a counted native
+build with `GCN_INTERP_JOURNAL` set to a fresh journal file and
+`GCN_INTERP_BLOB_DIR` set to a fresh directory. Exit normally after reaching
+the relevant scene. Supply that session's log, journal and directory together
+with the exact base catalog used for the run. Preparation checks the base
+receipt, session counters, captured pages and faulting instructions. Repeat
+`--disc-trace` for additional sessions. To replace stale variants after a
+layout change, use the original `--catalog` and pass the extended catalog
+that produced the new trace as `--trace-catalog`. It must contain every
+original page. Keep all captures private.
+
+For an incremental developer build, use the same verified inputs and pass
+`--cmake-definition WIILLR_PPC_GENERATED_DIR=<extended-catalog>/generated`
+to `tools/title.py` during the build. Use absolute paths. The original catalog
+stays intact. The player runs compiled code and never needs these build inputs.
 
 Repeat `--capture`, `--dol` or `--catalog` as needed. A boot DOL alone does not
 cover later loaded or relocated code. Keep the original inputs and verified

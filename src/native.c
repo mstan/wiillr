@@ -221,3 +221,29 @@ void wii_native_summary(void){
     printf("{\"native_chaining\":0,\"chained_dispatches\":0}\n");
 #endif
 }
+
+#ifdef RECOMP_LAUNCHER
+#include "state.h"
+#include "cpu/native_boundary.h"
+bool wii_state_code(CPUState* cpu,WiiStateCode* state,bool load) {
+    if(!load) {
+        state->decrementer=*ppc_native_decrementer_pending();
+#if WIILLR_FUNCTIONS && defined(WIILLR_RSO_CATALOG)
+        _Static_assert(RSO_COUNT<=128,"extend state module list");
+        for(unsigned i=0;i<RSO_COUNT;++i)state->base[i]=runtime.rso[i].base;
+#endif
+        return true;
+    }
+    ppc_restore_decrementer(state->decrementer);
+    wii_native_install();
+#if WIILLR_FUNCTIONS
+    if(!function_install(cpu))return false;
+    function_refresh_entries(&runtime);
+#if defined(WIILLR_RSO_CATALOG)
+    for(unsigned i=0;i<RSO_COUNT;++i)
+        if(state->base[i] && !rso_publish(&runtime,i,state->base[i]))return false;
+#endif
+#endif
+    return true;
+}
+#endif

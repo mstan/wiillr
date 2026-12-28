@@ -92,12 +92,14 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
     return result
 
 def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,directory:Path):
-    """Keep only the supported main DOL. No keys or disc contents in receipts."""
+    """Keep the supported DOL and declared native module inputs. No keys or disc contents in receipts."""
     expected=program['disc']
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         dest=Path(tmp)/'inspection'
         cmd=[str(reader),'inspect',str(source)]
         if common_key:cmd.append(str(common_key.resolve(strict=True)))
+        modules=expected.get('rso',{}).get('inputs',[])
+        for item in modules:cmd.extend(['--module',item['path']])
         report=json.loads(subprocess.check_output([*cmd,'--extract',str(dest)]))
         boot=dest/'sys/main.dol'
         if (report['disc_id']!=expected['id'] or report['disc_number']!=expected['number'] or
@@ -105,6 +107,10 @@ def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,director
                 int(report['ios'],16)!=0x100000000+expected['ios'] or report['group_id']!=expected['group_id'] or
                 report['executables'][0]['sha1']!=program['boot_sha1'] or digest(boot)!=expected['dol_sha256']):
             raise ValueError('Select the supported original Wii disc and revision')
+        for i,item in enumerate(modules):
+            path=dest/f'module-{i}.bin'
+            if digest(path)!=item['sha256']:raise ValueError('Wrong original module '+item['path'])
+            path.replace(directory/path.name)
         return boot.read_bytes(),dict(kind='disc',title_id=program['title_id'],boot_sha256=expected['dol_sha256'],
                                       apploader=report['apploader'],game_partition=report['game_partition'])
 
@@ -230,6 +236,9 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
     run([sys.executable,str(ROOT/'tools/prepare_ppc.py'),*boots,'--compiler',str(compiler),'--work-root',str(catalog)])
     files={str(p.relative_to(destination)).replace('\\','/'):digest(p)
            for p in catalog.rglob('*') if p.is_file() and 'temp' not in p.relative_to(catalog).parts}
+    if disc:
+        for i,item in enumerate(programs[0]['disc'].get('rso',{}).get('inputs',[])):
+            files[f'module-{i}.bin']=item['sha256']
     for name,url in DONORS.items():
         row=specification['providers'][name];path=destination/row['path']
         paths=subprocess.check_output(['git','-C',str(path),'ls-files','-z','--recurse-submodules']).split(b'\0')

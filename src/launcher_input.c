@@ -2,6 +2,11 @@
 #include "wiillr/launcher_input.h"
 #include <recomp_input_effects.h>
 #include "wiillr/keyboard.h"
+#ifdef WIILLR_DISC_ACTIONS
+#include "motion_input.h"
+static uint32_t motion_slots;
+uint32_t wii_launcher_input_motion_slots(void){return motion_slots;}
+#endif
 #include "launcher_input.h"
 #include <SDL3/SDL.h>
 #include <string.h>
@@ -51,6 +56,9 @@ void wii_launcher_input_defaults(RecompLauncherCSettings* s) {
     s->assist_key_bind[0]=SDL_SCANCODE_Q;s->assist_key_bind[1]=SDL_SCANCODE_E;
     s->assist_pad_bind[0]=RECOMP_LAUNCHER_PAD_BUTTON(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
     s->assist_pad_bind[1]=RECOMP_LAUNCHER_PAD_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+#ifdef WIILLR_DISC_ACTIONS
+    wii_motion_defaults(s);
+#endif
 }
 
 static bool key_down(const WiiLauncherInput* input,int binding) {
@@ -98,7 +106,39 @@ GcnllrPad wii_launcher_input_map_player(const RecompLauncherCSettings* s,const W
     if(!s || !input || player>=4)return pad;
     int deadzone=s->deadzone[player];if(deadzone<0)deadzone=0;if(deadzone>100)deadzone=100;
     int threshold=deadzone*32767/100;if(threshold<1)threshold=1;
+#ifdef WIILLR_DISC_ACTIONS
+    /* P1 owns the extension. Chords replace, instead of also sending, the
+     * plain buttons they contain (e.g. stick click + D-pad for rotation). */
+    WiiLauncherInput plain=*input;
+    if(!player) {
+        motion_slots=0;
+        for(int i=0;i<WII_SLOT_COUNT;++i) {
+            const int binding=s->player_pad_bind[0][i];
+            if(s->player_src[0]==2 && RECOMP_LAUNCHER_PAD_IS_BUTTON_COMBO(binding) && pad_down(input,binding,threshold))
+                plain.buttons&=~(uint32_t)RECOMP_LAUNCHER_PAD_BUTTON_COMBO_MASK(binding);
+        }
+        for(int i=0;i<WII_SLOT_COUNT;++i) {
+            const int binding=s->player_pad_bind[0][i];
+            if(s->player_src[0]==1?key_down(input,s->player_key_bind[0][i]):
+               s->player_src[0]==2 && pad_down(RECOMP_LAUNCHER_PAD_IS_BUTTON_COMBO(binding)?input:&plain,binding,threshold))
+                motion_slots|=1u<<i;
+        }
+        if(s->player_src[0]==2) {
+            pad.stick_x=ri_axis_u8(input->axes[SDL_GAMEPAD_AXIS_LEFTX],(unsigned)deadzone,RI_AXIS_U8_CLIPPED_256);
+            pad.stick_y=ri_axis_u8(-(int32_t)input->axes[SDL_GAMEPAD_AXIS_LEFTY],(unsigned)deadzone,RI_AXIS_U8_CLIPPED_256);
+        } else if(s->player_src[0]==1 && !wii_mouse_enabled) {
+            pad.stick_x=(uint8_t)(128+120*(key_down(input,SDL_SCANCODE_D)-key_down(input,SDL_SCANCODE_A)));
+            pad.stick_y=(uint8_t)(128+120*(key_down(input,SDL_SCANCODE_W)-key_down(input,SDL_SCANCODE_S)));
+        }
+    }
+#endif
     for(int b=0;b<11;++b) {
+#ifdef WIILLR_DISC_ACTIONS
+        if(!player) {
+            if(b!=7 && (motion_slots&(1u<<b)))pad.buttons|=pad_bits[host_slot(b)];
+            continue; /* Minus is a separate Remote bit with the extension attached. */
+        }
+#endif
         bool held=false;
         if(s->player_src[player]==1)held=key_down(input,s->player_key_bind[player][b]);
         if(s->player_src[player]==2) {
@@ -115,7 +155,14 @@ GcnllrPad wii_launcher_input_map_player(const RecompLauncherCSettings* s,const W
     }
     /* Console Sync is separate from the Remote's gameplay button bindings.
      * Keep a way to pair a fresh copied NAND even with a gamepad selected. */
+#ifdef WIILLR_DISC_ACTIONS
+    if(!player) {
+        if(motion_slots&(1u<<WII_Z))pad.buttons|=0x20;
+        if(motion_slots&(1u<<WII_C))pad.buttons|=0x40;
+    }
+#else
     if(player==0 && key_down(input,SDL_SCANCODE_F10))pad.buttons|=0x20;
+#endif
     bool movement[4]={0};
     for(int b=0;b<4;++b)movement[b]=s->player_src[player]==1?key_down(input,s->player_key_bind[player][11+b]):
         s->player_src[player]==2?pad_down(input,s->player_pad_bind[player][11+b],threshold):false;
@@ -192,6 +239,9 @@ unsigned wii_launcher_input_poll_player(void* user,unsigned player,GcnllrPad* pa
     *pad=wii_launcher_input_map_player(s,&input,player);
     if(player==0)held_actions=wii_launcher_input_actions(s,&input);
     return player_flags[player]=present?(WIILLR_INPUT_PRESENT|(focused?WIILLR_INPUT_FOCUSED:0)):0;
+}
+uint32_t wii_launcher_input_gamepad(unsigned player){
+    return player<4 && (player_flags[player]&WIILLR_INPUT_PRESENT)?selected_id[player]:0;
 }
 unsigned wii_launcher_input_player_flags(unsigned player){return player<4?player_flags[player]:0;}
 void wii_launcher_input_poll(void* user,GcnllrPad* pad){(void)wii_launcher_input_poll_player(user,0,pad);}

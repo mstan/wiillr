@@ -35,6 +35,7 @@ static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
     case GCN_DOMAIN_VIDEO:
         return gcn_vi_deadline_distance(&m->vi,cursor);
     case GCN_DOMAIN_GPU:
+        if(m->gx_stream.size && !gcn_cp_read_pending(&m->cp))return 12288u;
         return gcn_cp_read_pending(&m->cp)?1:WII_MACHINE_POLL_PERIOD;
     case GCN_DOMAIN_AUDIO: {
         /* DSP LLE can assert a mailbox IRQ at any instruction. Until a
@@ -141,7 +142,7 @@ static bool advance(void* user,u32 domain,u64 elapsed,u64 target) {
     /* The CP has no elapsed-time tick. With no readable chunk there
      * is no callback, memory access or faulting work. A real consume
      * always gets its own bus-error scope even inside another observer. */
-    if(domain==GCN_DOMAIN_GPU && !gcn_cp_read_pending(&m->cp)) {
+    if(domain==GCN_DOMAIN_GPU && !m->gx_stream.size && !gcn_cp_read_pending(&m->cp)) {
         ++m->gx_empty_services;
         return !m->cpu->halted;
     }
@@ -226,7 +227,7 @@ void wii_machine_observe_register(WiiMachine* m,CPUState* cpu,u32 physical) {
 #if WIILLR_SCHED_DEADLINE
     const u32 p=physical&~0x00800000u;
     u32 mask=0;
-    if(p>=0x0c000000u && p<0x0c002000u)mask=GCN_DOMAIN_GPU;
+    if(p>=0x08000000u && p<0x0c002000u)mask=GCN_DOMAIN_GPU;
     else if(p>=0x0c002000u && p<0x0c003000u)mask=GCN_DOMAIN_VIDEO;
     else if(p>=0x0c003000u && p<0x0c004000u)mask=m->domains.enabled;
     else if(p>=0x0c005000u && p<0x0c006000u)mask=GCN_DOMAIN_AUDIO;

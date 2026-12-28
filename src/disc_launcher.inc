@@ -2,6 +2,13 @@
 /* Shared Wii disc launcher. The profile contains only identities. The main
  * program comes from the same open partition used for IOS data reads. */
 #include "disc_product.h"
+#ifdef WIILLR_DISC_ACTIONS
+#include "motion_input.h"
+static bool motion_write_failed;
+static bool motion_option_for(const char* package,const char* feature) {
+    return package && feature && !strcmp(package,"wii.mouse-keyboard") && !strcmp(feature,"mouse-keyboard");
+}
+#endif
 #include <recomp_mod.h>
 #include "gcnllr/native_display.h"
 static const uint8_t disc_digest[][32]={WII_DISC_DIGEST};
@@ -23,7 +30,8 @@ static void product_extent(const WiiGx* gx,unsigned w,unsigned h,bool fit) {
 static const char* game_caption(const WiiGx* gx){return caption;}
 static bool product_set_view(WiiGx* gx,int view) {
     const bool wide=view!=WII_VIEW_ORIGINAL;
-    if(!wii_gx_console_view(gx,wide,wide?WII_DISC_IR_WIDE_WIDTH:WII_DISC_IR_WIDTH,WII_DISC_IR_HEIGHT))return false;
+    if(!wii_gx_console_view(gx,wide,wide?WII_DISC_IR_WIDE_WIDTH:WII_DISC_IR_WIDTH,
+                            WII_DISC_IR_HEIGHT,WII_DISC_IR_CENTER_Y,WIILLR_DISC_ABSOLUTE_POINTER))return false;
 #if WIILLR_DISC_ADAPTIVE_VIEW
     if(view!=WII_VIEW_FIT)
         wii_gx_fit_extent(gx,view==WII_VIEW_21_9?21:wide?16:4,wide?9:3);
@@ -71,6 +79,16 @@ typedef struct {
     bool* enabled;
 } DiscMod;
 static const DiscMod disc_features[]={
+#ifdef WIILLR_DISC_ACTIONS
+    {"wii.mouse-keyboard","mouse-keyboard","Mouse + Keyboard","Controls",
+     "Choose Keyboard for Player 1 in Controls. "
+#if WIILLR_DISC_ABSOLUTE_POINTER
+     "Move the mouse to point in menus and during play. "
+#else
+     "Click in play to capture the mouse. Point freely in menus. "
+#endif
+     "Press Esc or F1 for settings. A gamepad uses its own bindings in Controls.",&wii_mouse_enabled},
+#endif
     {"wii.internal-resolution","internal-resolution","Internal resolution","Display",
      "Render the game at a higher resolution for sharper edges. Turn off for original resolution.",&upscale},
 #ifdef GC_WII_NATIVE_INTERPOLATION_ABI
@@ -106,6 +124,9 @@ static int disc_feature(void* ctx,int index,RecompLauncherCModFeature* out) {
     SDL_strlcpy(out->description,mod->description,sizeof out->description);
     out->enabled=pkg.enabled;
     out->option_count=mod->enabled==&upscale || mod->enabled==&interpolate;
+#ifdef WIILLR_DISC_ACTIONS
+    if(mod->enabled==&wii_mouse_enabled)out->option_count=wii_motion_option_count();
+#endif
     return 1;
 }
 static int disc_enable(void* ctx,const char* package,const char* feature,int enabled) {
@@ -143,6 +164,9 @@ static const DiscOption* disc_option_for(const char* package,const char* feature
     return NULL;
 }
 static int disc_option(void* ctx,const char* package,const char* feature,int index,RecompLauncherCModOption* out){
+#ifdef WIILLR_DISC_ACTIONS
+    if(motion_option_for(package,feature))return wii_motion_option(index,out);
+#endif
     const DiscOption* o=disc_option_for(package,feature);
     if(!out || index || !o)return 0;
     memset(out,0,sizeof *out);
@@ -165,6 +189,9 @@ static int disc_choice(void* ctx,const char* package,const char* feature,const c
     return 1;
 }
 static int disc_set_option(void* ctx,const char* package,const char* feature,const char* option,const char* value){
+#ifdef WIILLR_DISC_ACTIONS
+    if(motion_option_for(package,feature))return wii_motion_change(option,value);
+#endif
     const DiscOption* o=disc_option_for(package,feature);
     if(!o || !option || strcmp(option,o->id) || !value)return 0;
     for(int i=o->first;i<o->first+o->count;i++)
@@ -172,9 +199,18 @@ static int disc_set_option(void* ctx,const char* package,const char* feature,con
     return 0;
 }
 static int recording_commit(void* ctx,const char* path) {
+#ifdef WIILLR_DISC_ACTIONS
+    motion_write_failed=!wii_motion_save();
+    if(motion_write_failed)return 0;
+#endif
     return record_input==wii_diagnostics_enabled() || wii_diagnostics_set_enabled(record_input);
 }
-static const char* recording_error(void* ctx){return wii_diagnostics_error();}
+static const char* recording_error(void* ctx){
+#ifdef WIILLR_DISC_ACTIONS
+    if(motion_write_failed)return "Could not save mouse and keyboard bindings.";
+#endif
+    return wii_diagnostics_error();
+}
 static const RecompLauncherCModProvider disc_mods={
     .package_count=disc_mod_count,.package_get=disc_package,.set_enabled=disc_package_enable,
     .feature_count=disc_mod_count,.feature_get=disc_feature,.feature_enable=disc_enable,
@@ -283,6 +319,9 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
     load_selection(key_selection,key_file,sizeof key_file);
     load_selection(rom_cache_path,boot_image,sizeof boot_image);
     if(!wii_diagnostics_configure(launcher_directory))return 2;
+#ifdef WIILLR_DISC_ACTIONS
+    wii_motion_load(launcher_directory);
+#endif
     record_input=wii_diagnostics_enabled();
     game_info=(RecompLauncherCGameInfo){
         .name=caption,.platform="NINTENDO WII",.config_path=config_path,.num_players=WII_DISC_REMOTES,.settings_bindings=1,
@@ -298,6 +337,9 @@ int wii_launcher_start(const char* image,const char* nand,unsigned uid,unsigned 
         .system_media_keys_ready=valid_key_file(key_file),.system_media_keys_set=select_key,
         .prepare_disc=prepare_source,.rom_read=read_program,.rom_read_free=release_program,
         .known_sha256=disc_digest,.num_known_sha256=1,.mods=&disc_mods,
+#ifdef WIILLR_DISC_ACTIONS
+        .virtual_button_labels=wii_motion_labels,.virtual_button_count=WII_SLOT_COUNT-WII_Z,
+#endif
 #ifdef GC_WII_NATIVE_INTERPOLATION_ABI
         .has_frame_interp=1,.frame_interp_max_fps=60,
 #endif

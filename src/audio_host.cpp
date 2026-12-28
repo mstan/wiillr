@@ -3,6 +3,7 @@
 // bridge. The guest thread pushes converted PCM under the SDL stream lock; the
 // device callback pulls the device's exact request under the same lock.
 #include "wiillr/audio_host.h"
+#include "remote_speaker.hpp"
 #include <recomp_audio.h>
 #include <algorithm>
 #include <array>
@@ -138,6 +139,7 @@ bool open_device(uint32_t source_rate) {
 }
 
 void close_device() {
+    wii_speaker_close();
     // Stop the callback before releasing the bridge it reads.
     if(stream){SDL_DestroyAudioStream(stream);stream=nullptr;}
     if(bridge){
@@ -280,7 +282,7 @@ extern "C" bool wii_audio_start(uint32_t sample_rate) {
 #endif
 }
 
-extern "C" void wii_audio_submit_be_s16(void*,const uint8_t* samples,uint32_t bytes) {
+extern "C" void wii_audio_submit_be_s16(void* user,const uint8_t* samples,uint32_t bytes) {
     if(!samples || bytes<4u)return;
     bytes-=bytes%4u;
     stats.emulated_frames+=bytes/4u;
@@ -291,6 +293,8 @@ extern "C" void wii_audio_submit_be_s16(void*,const uint8_t* samples,uint32_t by
     while(bytes) {
         const uint32_t frames=std::min(bytes/4u,BatchFrames-batch_frames);
         wii_audio_convert_be_s16(batch.data()+batch_frames*Channels,samples,frames*4u);
+        if(user)wii_speaker_mix(*static_cast<WiiBluetooth**>(user),batch.data()+batch_frames*Channels,
+                                frames,gain.load(std::memory_order_relaxed));
         batch_frames+=frames;samples+=frames*4u;bytes-=frames*4u;
         if(batch_frames==BatchFrames)flush_batch();
     }
@@ -333,6 +337,7 @@ extern "C" bool wii_audio_hold(WiiAudioHold owner,bool active) {
         return false;
     }
     if(next && !holds && batch_frames)flush_batch();
+    if(bool(next)!=bool(holds))wii_speaker_pause(bool(next));
     holds=next;
 #else
     (void)active;
