@@ -438,6 +438,37 @@ static void session_motion(WiiGx* gx,WiiBluetoothInput* remote,const GcWiiNative
         const WiiPointerCamera point=wii_gx_mouse_camera(gx,x,y);
         remote->pointing=true;remote->pointer_x=point.x;remote->pointer_y=point.y;
     }
+#if WIILLR_MOTION_PLUS
+    /* One sample per input field. Prefer the selected pad's gyro. Pointer
+     * deltas also support controllers without a sensor and mouse strokes. */
+    static SDL_JoystickID sensor;
+    static bool have_point;
+    static int previous_x,previous_y;
+    static int previous_source;
+    const bool source_changed=sensor!=id || previous_source!=settings.player_src[0];
+    if(source_changed) {
+        sensor=id;previous_source=settings.player_src[0];have_point=false;
+        if(pad && SDL_GamepadHasSensor(pad,SDL_SENSOR_GYRO))
+            SDL_SetGamepadSensorEnabled(pad,SDL_SENSOR_GYRO,true);
+    }
+    float rate[3];
+    if(pad && SDL_GamepadSensorEnabled(pad,SDL_SENSOR_GYRO) &&
+       SDL_GetGamepadSensorData(pad,SDL_SENSOR_GYRO,rate,3)) {
+        const float axes[3]={rate[0],-rate[2],rate[1]};
+        for(unsigned i=0;i<3;++i) {
+            const float dps=axes[i]*57.29578f;
+            if(isfinite(dps) && fabsf(dps)>1.5f)
+                remote->angular[i]=(int16_t)SDL_clamp(dps,-2200.f,2200.f);
+        }
+        have_point=false;
+    } else if(focused && remote->pointing) {
+        if(have_point) {
+            remote->angular[0]=(int16_t)SDL_clamp(remote->angular[0]+(previous_y-(int)remote->pointer_y)*8,-2200,2200);
+            remote->angular[2]=(int16_t)SDL_clamp(((int)remote->pointer_x-previous_x)*8,-2200,2200);
+        }
+        previous_x=remote->pointer_x;previous_y=remote->pointer_y;have_point=true;
+    } else have_point=false;
+#endif
 }
 #endif
 static bool launcher_window(WiiGx* gx) {

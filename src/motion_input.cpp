@@ -99,14 +99,23 @@ struct State {
     }
     void gestures(uint32_t held,WiiBluetoothInput& input) {
         const auto axis=[&](Action a,Action b){return int(bool(held&a))-int(bool(held&b));};
+#if WIILLR_MOTION_PLUS
+        const int prior_roll=roll;
+#endif
         roll+=std::clamp(7*axis(RollRight,RollLeft)-roll,-1,1);
         depth+=std::clamp(7*axis(Push,Pull)-depth,-1,1);
         input.ir_pose=uint8_t(((roll&15)<<4)|(depth&15));
         const float angle=roll*3.14159265f/14;
         input.accel[0]=uint16_t(512-std::lround(104*std::sin(angle)));
         input.accel[1]=uint16_t(512+remote.tick(axis(Push,Pull),300));
-        input.accel[2]=uint16_t(512+std::lround(104*std::cos(angle))+lift.tick(bool(held&Lift),300));
+        const int swing=lift.tick(bool(held&Lift),300);
+        input.accel[2]=uint16_t(512+std::lround(104*std::cos(angle))+swing);
         input.nunchuk.accel[1]=uint16_t(512+nunchuk.tick(axis(Cast,Tug),465));
+#if WIILLR_MOTION_PLUS
+        input.angular[0]=int16_t(swing*3);
+        input.angular[1]=int16_t((roll-prior_roll)*770);
+        input.angular[2]=0;
+#endif
     }
     void select(const Context& context,int step) {
         if(step && step!=previous_step && !wheel_fields) {
@@ -217,6 +226,9 @@ bool wii_motion_captured(){return state.window!=0;}
 bool wii_motion_apply(WiiBluetoothInput* input,const CPUState* cpu,bool keyboard,
                       bool focused,uint32_t slots,uint16_t* x,uint16_t* y,bool pointer_valid) {
     auto& remote=*input;
+#if WIILLR_MOTION_PLUS
+    std::fill_n(remote.angular,3,0);
+#endif
     remote.ir_pose=0;
     remote.accel[0]=remote.accel[1]=512;remote.accel[2]=616;
     const auto neutral=[&](){
