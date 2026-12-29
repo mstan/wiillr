@@ -13,7 +13,23 @@ def main(argv=None):
         options=add.parse_args(remaining)
         import maintainer_tools
         from title_template import create
-        print(create(args.title,options.output,'wii'));return 0
+        output=create(args.title,options.output,'wii')
+        # build.py stages the consumer's notices separately from the engine.
+        # Only seed new shells. Existing titles retain their own terms.
+        license_file=output/'LICENSE'
+        if not license_file.exists():
+            license_file.write_bytes((Path(__file__).resolve().parents[1]/'LICENSE').read_bytes())
+        notice=output/'LICENSING.md'
+        if not notice.exists():
+            notice.write_text(
+                '# Title licensing\n\n'
+                'Original configuration and hook code in this title project use the '
+                'GNU General Public License, version 3 or later. See [LICENSE](LICENSE).\n\n'
+                'WiiLLR and its dependencies retain their own [notices](wiillr/LICENSING.md). '
+                'The game and its assets belong to their respective owners. '
+                'This license grants no rights to those materials.\n',encoding='utf-8')
+        print(output)
+        return 0
     product=json.loads(args.title.read_text(encoding='utf-8'))
     common=['--product',product['engine_product'],'--product-file',str(args.title.resolve())]
     if args.command=='build':
