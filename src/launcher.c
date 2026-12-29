@@ -489,7 +489,9 @@ static bool launcher_window(WiiGx* gx) {
     /* The common binding copies the initial extension to every Remote.
      * Only P1 uses the disc action map. Leave the other Remotes' Minus
      * button and pointer independent of P1's Nunchuk. */
+#ifndef WIILLR_DISC_SIDEWAYS_REMOTE
     gx->input.nunchuk=wii_nunchuk_neutral();
+#endif
     if(!wii_gx_set_motion_input(gx,session_motion,wii_motion_release,wii_motion_frame_scale))return false;
 #endif
     if(!wii_launcher_peripherals_bind(&gx->machine->ios))return false;
