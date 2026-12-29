@@ -80,7 +80,9 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
             if (not re.fullmatch('[A-Z0-9]{6}',disc.get('id','')) or
                     any(type(disc.get(k)) is not int or not 0<=disc[k]<=255 for k in ('number','revision')) or
                     not re.fullmatch('[0-9a-f]{64}',disc.get('dol_sha256','')) or
-                    title!='00010000'+disc['id'][:4].encode('ascii').hex() or row['program']):
+                    not (title=='00010000'+disc['id'][:4].encode('ascii').hex() or
+                         (title.startswith('00010004') and title==disc.get('partition_title_id'))) or
+                    row['program']):
                 raise ValueError('Invalid original Wii disc identity')
             row['disc']={**disc,'ios':int(description['package']['Ios']),'group_id':int(description['package']['Gid'])}
         if row['program'] and (not re.fullmatch('[0-9a-f]{40}',row['program'].get('sha1','')) or

@@ -20,6 +20,11 @@ revision, IOS, title identity and main DOL digest before generating the
 catalog. This path supports a single main executable. Titles loading other
 programs also need their runtime program definitions.
 
+For a disc with a channel partition identity (00010004), declare the exact
+16-digit lowercase title ID in original.disc.partition_title_id and use
+the corresponding package Boot path. This identity can differ from the
+disc ID. The importer verifies both against the selected image.
+
 A disc with dynamically linked REL v3 programs declares `original.disc.rel`
 in `product.json`. Set `count` to the number of distinct module IDs and
 `inputs` to an ordered list of objects with `path` (exact disc filesystem
@@ -30,6 +35,8 @@ the single executable section in each module. In the product CMake file,
 set `WIILLR_DISC_REL_LINK` and `WIILLR_DISC_REL_UNLINK` to the verified SDK
 function entries that return the link and unlink results. If two wrappers
 tail-call a common link implementation, bind the returning implementation.
+If the executable permanently retains its modules and omits OSUnlink,
+set WIILLR_DISC_REL_RESIDENT instead of declaring an unlink site.
 This uses the same guarded
 PowerPC emitter as the main program. The game's loader still chooses the
 live addresses and links the imports. Save states retain the active

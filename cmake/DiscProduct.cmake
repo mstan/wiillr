@@ -36,7 +36,7 @@ string(JSON _disc_boot GET "${_disc_json}" package Boot)
 foreach(_key IN ITEMS id number revision dol_sha256)
   string(JSON _disc_${_key} GET "${_disc_json}" original disc ${_key})
 endforeach()
-if(NOT _disc_id MATCHES "^[A-Z0-9]+$" OR NOT _disc_boot MATCHES "^title/00010000/[0-9a-f]+/content/main[.]dol$"
+if(NOT _disc_id MATCHES "^[A-Z0-9]+$" OR NOT _disc_boot MATCHES "^title/0001000[04]/[0-9a-f]+/content/main[.]dol$"
    OR NOT _disc_dol_sha256 MATCHES "^[0-9a-f]+$")
   message(FATAL_ERROR "Invalid Wii disc product")
 endif()
