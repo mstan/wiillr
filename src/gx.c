@@ -97,14 +97,25 @@ static struct {
 } fit_view;
 #if defined(WIILLR_CENTERED_LAYOUTS) && WIILLR_GX_NATIVE
 // A title can identify a centered interface by a live name in MEM1.
+// A null name keeps the entire 2D layer in one pointer coordinate system.
 static bool apply_layout(WiiGx* gx) {
-    static const struct {u32 address;const char* name;u32 border_vertices;float border_span;} layouts[]={
+    static const struct {
+        u32 address;const char* name;u32 border_vertices;float border_span;
+        GcWiiHudPane panes[16];
+    } layouts[]={
 #include WIILLR_CENTERED_LAYOUTS
     };
     if(gx!=fit_view.owner || !gx->cpu || !gx->cpu->ram)return true;
     size_t selected=0;
     for(size_t i=0;i<sizeof layouts/sizeof *layouts;i++) {
         const u32 at=layouts[i].address-GC_RAM_BASE;
+        if(!layouts[i].name) {
+            // A non-null scene pointer enables the more specific HUD.
+            if(layouts[i].address && (at>=gx->cpu->ram_size || gx->cpu->ram_size-at<4 ||
+               !read_be32(gx->cpu->ram+at)))continue;
+            selected=i+1;
+            break;
+        }
         const size_t size=strlen(layouts[i].name)+1;
         if(at<gx->cpu->ram_size && size<=gx->cpu->ram_size-at &&
            !memcmp(gx->cpu->ram+at,layouts[i].name,size)) {
@@ -118,6 +129,13 @@ static bool apply_layout(WiiGx* gx) {
     const u32 vertices=selected ? layouts[selected-1].border_vertices : 0;
     const float span=selected ? layouts[selected-1].border_span : 1.f;
     if(!set || !set(selected!=0,vertices,span))return false;
+    const GcWiiHudPane* panes=selected ? layouts[selected-1].panes : NULL;
+    unsigned count=0;
+    while(panes && count<sizeof layouts[0].panes/sizeof *panes && panes[count].width)++count;
+    if(count || (fit_view.layout && layouts[fit_view.layout-1].panes[0].width)) {
+        const GcWiiNativeHudAnchors bind=(GcWiiNativeHudAnchors)wii_gx_extension(gx,"gc_wii_native_gx_hud_anchors");
+        if(!bind || !bind(panes,count))return false;
+    }
     fit_view.layout=selected;
     return true;
 }

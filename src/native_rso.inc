@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* RSO v1. The game links imports, allocates BSS and calls the relocated
+/* RSO v1 and REL v3. The game links imports, allocates BSS and calls the relocated
  * prolog. No assumptions about the arena or the order of loaded objects. */
 #include "gc_wii/execution/module.inc"
 
@@ -7,6 +7,32 @@ static bool rso_matches(GcnNativeMachine* m,size_t index,u32 base) {
     const WiiRso* r=rso_catalog+index;
     const DrNativeRelCode* c=dr_native_rel_codes[index];
     const u32 start=base-GC_RAM_BASE;
+#ifdef WIILLR_REL_V3
+    // OSLink rebases the section table and entry points. Its linked-list
+    // neighbours, import tail and BSS location can change independently.
+    if((start&3u) || start>=m->cpu->ram_size ||
+       r->text+c->size>m->cpu->ram_size-start)return false;
+    const u8* file=m->cpu->ram+start;
+    const u32 address=base+r->text;
+    if(dr_native_read_be(file,4)!=c->module_id ||
+       dr_native_read_be(file+12,4)!=r->sections ||
+       dr_native_read_be(file+16,4)!=base+76 ||
+       dr_native_read_be(file+28,4)!=3 ||
+       dr_native_read_be(file+32,4)!=r->bss_size ||
+       dr_native_read_be(file+52,4)!=address+r->prolog ||
+       dr_native_read_be(file+56,4)!=address+r->epilog ||
+       dr_native_read_be(file+60,4)!=address+r->unresolved ||
+       dr_native_read_be(file+84,4)!=(address|1u) ||
+       dr_native_read_be(file+88,4)!=c->size)return false;
+    // The emitter fixes opcode and register fields. function_publish_module
+    // binds the remaining operands from the linked instructions, including
+    // imports resolved against other RELs. Never assume a fixed load order.
+    for(u32 off=0;off<c->size;off+=4) {
+        const u32 word=dr_native_read_be(file+r->text+off,4);
+        if((word^c->words[off/4]) & c->masks[off/4])return false;
+    }
+    return true;
+#else
     if((start&3u) || start>=m->cpu->ram_size || r->text+c->size>m->cpu->ram_size-start ||
        r->count!=c->operand_count)return false;
     const u8* file=m->cpu->ram+start;
@@ -50,17 +76,21 @@ static bool rso_matches(GcnNativeMachine* m,size_t index,u32 base) {
         if(dr_native_read_be(file+r->text+offset,4)!=expected)return false;
     }
     return next==r->count;
+#endif
 }
 
 static bool rso_overlap(size_t i,u32 base,u32 address,u32 size) {
     return base && (u64)address+size>base && address<base+rso_catalog[i].text+dr_native_rel_codes[i]->size;
 }
 
+#ifndef WIILLR_REL_V3
 static void rso_watch_exit(GcnNativeMachine* m,size_t i) {
     const WiiRso* r=rso_catalog+i;
     function_enter_page(m,m->rso[i].base+r->text+r->epilog);
     m->function_cpu.enter=function_enter;
 }
+
+#endif
 
 static bool rso_publish(GcnNativeMachine* m,size_t i,u32 base) {
     const WiiRso* r=rso_catalog+i;
@@ -77,7 +107,9 @@ static bool rso_publish(GcnNativeMachine* m,size_t i,u32 base) {
     function_publish_module(m,code,address,true);
     m->rso[i].base=base;
     m->rso[i].repair=0;
+#ifndef WIILLR_REL_V3
     rso_watch_exit(m,i);
+#endif
 #if WIILLR_DEVELOPMENT
     ++m->rso[i].links;
     if(m->rso[i].links<=4)fprintf(stderr,"rso-link %u %08x %08x lr=%08x entries=%zu\n",
@@ -111,6 +143,44 @@ static void rso_withdraw(GcnNativeMachine* m,size_t i,bool repair) {
 #endif
 }
 
+#ifdef WIILLR_REL_V3
+/* The shared emitter reports successful SDK returns. Direct stores by
+ * OSUnlink can bypass page invalidation, and the arena may still contain
+ * the old bytes long after the allocation ceased to be executable. */
+static void rel_transition(DrNativeCpu* native,u32 pc,u32 header,bool loading) {
+    GcnNativeMachine* m=native->host;
+    const u8* file=function_ram(m,header-GC_RAM_BASE,4);
+    const u32 id=file ? dr_native_read_be(file,4) : 0;
+    bool found=false;
+    for(size_t i=0;i<dr_native_rel_code_count;++i) {
+        if(dr_native_rel_codes[i]->module_id!=id)continue;
+        WiiRsoLive* live=m->rso+i;
+        if(loading)found=rso_publish(m,i,header);
+        else if((!live->base || live->base==header) && (!live->repair || live->repair==header)) {
+            if(live->base)rso_withdraw(m,i,false);
+            live->repair=0;
+            found=true;
+        }
+        break;
+    }
+    if(!found) {
+        fprintf(stderr,"REL %s rejected id=%u header=%08x at %08x\n",
+                loading ? "link" : "unlink",id,header,pc);
+        return;
+    }
+    /* A late import may change an already linked module's operands.
+     * Publish from the live section, including unresolved-handler routes. */
+    for(size_t i=0;i<dr_native_rel_code_count;++i) {
+        const u32 base=m->rso[i].base;
+        if(!base || base==header)continue;
+        const DrNativeRelCode* code=dr_native_rel_codes[i];
+        const u8* text=m->cpu->ram+(base-GC_RAM_BASE)+rso_catalog[i].text;
+        for(size_t j=0;j<code->operand_count;++j)
+            code->operands[j]=dr_native_read_be(text+code->operand_offsets[j],4);
+    }
+}
+#endif
+
 /* Invalidate the whole native stack even if the write occurred while
  * another fiber owned the processor. Never move bias under a live frame. */
 static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,bool withdraw) {
@@ -120,6 +190,12 @@ static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,bool withdraw) {
         WiiRsoLive* live=m->rso+i;
         const u32 base=live->base ? live->base : live->repair;
         if(!rso_overlap(i,base,address,size))continue;
+#ifdef WIILLR_REL_V3
+        // Inserting a sibling changes only OSModuleInfo.next/prev. The
+        // linked text stays live through its native epilog. OSUnlink
+        // withdraws it when it rewrites the section table.
+        if(address>=base+4 && (u64)address+size<=base+12)continue;
+#endif
         if(!withdraw)return true;
         const bool code_only=address>=base+rso_catalog[i].text;
         if(live->base)rso_withdraw(m,i,code_only);
@@ -131,11 +207,14 @@ static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,bool withdraw) {
 
 static void rso_refresh(GcnNativeMachine* m) {
     for(size_t i=0;i<dr_native_rel_code_count;++i) {
+#ifndef WIILLR_REL_V3
         if(m->rso[i].base)rso_watch_exit(m,i);
-        else if(m->rso[i].repair)rso_publish(m,i,m->rso[i].repair);
+#endif
+        if(m->rso[i].repair)rso_publish(m,i,m->rso[i].repair);
     }
 }
 
+#ifndef WIILLR_REL_V3
 static void rso_check_exit(GcnNativeMachine* m,DrNativeCpu* native,u32 pc) {
     for(size_t i=0;i<dr_native_rel_code_count;++i) {
         const WiiRso* r=rso_catalog+i;
@@ -149,6 +228,8 @@ static void rso_check_exit(GcnNativeMachine* m,DrNativeCpu* native,u32 pc) {
         }
     }
 }
+
+#endif
 
 #if WIILLR_DEVELOPMENT
 /* Read-only wrapper observations. No replacement call, guest instruction,

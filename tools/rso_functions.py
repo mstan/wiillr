@@ -32,6 +32,31 @@ def fields(values):
     return ','.join(f'0x{x:x}u' for x in values)
 
 
+def write_map(data,text,size,starts,pointers,location,output):
+    # A pointer inside a local branch span can be a switch label. Keep it
+    # in the body and let the shared emitter resolve indirect branches.
+    code = data[text:text+size]
+    interior = set()
+    for pc,(ins,) in enumerate(struct.iter_unpack('>I',code)):
+        if ins>>26 not in (16,18) or ins&3:
+            continue
+        sign = 1 << (15 if ins>>26==16 else 25)
+        dst = pc*4 + ((ins & (sign*2-1)) ^ sign) - sign
+        lo,hi = sorted((pc*4,dst))
+        interior.update(p for p in pointers if lo<p<=hi)
+    starts.update(pointers-interior)
+    if any(pc%4 or pc>=size for pc in starts|pointers):
+        raise ValueError('Invalid module text target')
+    starts = sorted(starts)
+    output.mkdir(parents=True,exist_ok=True)
+    mapping = output/'symbols.txt'
+    mapping.write_text(''.join(
+        f'fn_{location+pc:08X} = .text:0x{pc:08X}; // type:function size:0x{end-pc:X} scope:global align:4\n'
+        for pc,end in zip(starts,starts[1:]+[size])),encoding='ascii')
+
+    return mapping
+
+
 def emit(data, ident, symbols, tool, output, dol_symbols, location):
     h = struct.unpack_from('>22I', data)
     if h[6]!=1 or h[8]>>8!=0x010101 or h[3]!=0x58 or h[2]<7:
@@ -67,29 +92,10 @@ def emit(data, ident, symbols, tool, output, dol_symbols, location):
                     raise ValueError('Unsupported internal RSO target')
                 value,section = addend,target
             operands.append((at-text,kind,section,value))
-    # A pointer inside a local branch span can be a switch label. Keep it
-    # in the body and let the shared emitter resolve indirect branches.
-    code = data[text:text+size]
-    interior = set()
-    for pc,(ins,) in enumerate(struct.iter_unpack('>I',code)):
-        if ins>>26 not in (16,18) or ins&3:
-            continue
-        sign = 1 << (15 if ins>>26==16 else 25)
-        dst = pc*4 + ((ins & (sign*2-1)) ^ sign) - sign
-        lo,hi = sorted((pc*4,dst))
-        interior.update(p for p in pointers if lo<p<=hi)
-    starts.update(pointers-interior)
-    if any(pc%4 or pc>=size for pc in starts|pointers):
-        raise ValueError('Invalid RSO text target')
-    starts = sorted(starts)
-    output.mkdir(parents=True,exist_ok=True)
-    mapping = output/'symbols.txt'
-    mapping.write_text(''.join(
-        f'fn_{location+pc:08X} = .text:0x{pc:08X}; // type:function size:0x{end-pc:X} scope:global align:4\n'
-        for pc,end in zip(starts,starts[1:]+[size])),encoding='ascii')
+    mapping = write_map(data,text,size,starts,pointers,location,output)
 
     # Section 2 carries only text-pointer fixups, never game data.
-    buf = bytearray(128) + code + bytearray(4*len(pointers))
+    buf = bytearray(128) + data[text:text+size] + bytearray(4*len(pointers))
     imp = len(buf)
     buf += bytearray(16)
     struct.pack_into('>I8xII8xI4xIII',buf,0,ident,3,0x40,1,len(buf),imp,16)

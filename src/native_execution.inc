@@ -219,6 +219,10 @@ static void function_refresh_entries(GcnNativeMachine* m) {
     m->function_cpu.enter=m->function_invalid_entries ? function_enter : NULL;
 #if defined(WIILLR_RSO_CATALOG)
     rso_refresh(m);
+#ifdef WIILLR_REL_UNLINK_ENTRY
+    function_enter_page(m,WIILLR_REL_UNLINK_ENTRY);
+    m->function_cpu.enter=function_enter;
+#endif
 #endif
 #if defined(WIILLR_JUT_PROFILE)
     m->jut.frustum=jut.frustum.reg>=14 && jut.frustum.reg<32 &&
@@ -232,8 +236,9 @@ static void function_refresh_entries(GcnNativeMachine* m) {
     if(m->jut.bound) {
         function_enter_page(m,jut.constructor);
         function_enter_page(m,jut.exp_alloc);
-        function_enter_page(m,jut.solid_alloc);
+        if(jut.solid_alloc)function_enter_page(m,jut.solid_alloc);
         function_enter_page(m,jut.store_image);
+        if(jut.raw_tail.alloc)function_enter_page(m,jut.raw_tail.alloc);
         m->function_cpu.enter=function_enter;
     }
 #endif
@@ -256,7 +261,13 @@ static void function_enter(DrNativeCpu* native,u32 pc) {
 #if WIILLR_DEVELOPMENT
     probe_entry(m,native,pc);
 #endif
-#if defined(WIILLR_RSO_CATALOG)
+#if defined(WIILLR_REL_UNLINK_ENTRY)
+    /* The epilog has returned. Retire the binding before the SDK mutates
+     * text. A write barrier can transfer control out of the generated
+     * unlink routine before it reaches the normal return notification. */
+    if(!native->continue_pc && pc==WIILLR_REL_UNLINK_ENTRY)
+        rel_transition(native,pc,native->gpr[3],false);
+#elif defined(WIILLR_RSO_CATALOG)
     if(!native->continue_pc)rso_check_exit(m,native,pc);
 #endif
 #if defined(WIILLR_JUT_PROFILE)
@@ -883,6 +894,9 @@ static bool function_install(CPUState* cpu) {
         .enter_base=GC_RAM_BASE,.enter_page_count=pages,
 #if defined(WIILLR_RSO_CATALOG) && WIILLR_DEVELOPMENT
         .observe_entry=rso_observe,
+#endif
+#ifdef WIILLR_REL_V3
+        .rel_transition=rel_transition,
 #endif
         .checked_target=function_checked_target,
         .admit=function_admit,.read=function_read,.write=function_write,

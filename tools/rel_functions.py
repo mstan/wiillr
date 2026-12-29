@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build a native catalog for Wii REL v3 files linked by the original program."""
+from pathlib import Path
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+
+from rso_functions import fields, write_map
+
+
+def unpack(data, offset):
+    return struct.unpack_from('>I', data, offset)[0]
+
+
+def members(data):
+    # RARC directory entries reference other nodes. Only the bounded file
+    # payload matters here. Names are never used as host paths.
+    if data[:4] != b'RARC' or unpack(data, 4) != len(data):
+        raise ValueError('Invalid REL archive')
+    info, start = struct.unpack_from('>II', data, 8)
+    count, table, length, names = struct.unpack_from('>4I', data, info+8)
+    strings = data[info+names:info+names+length]
+    if len(strings) != length or info+table+20*count > len(data):
+        raise ValueError('Truncated archive tables')
+    for i in range(count):
+        flags, name, offset, size = struct.unpack_from('>HHII', data, info+table+20*i+4)
+        if flags & 0x200:
+            continue
+        end = strings.index(b'\0', name)
+        if strings[name:end].lower().endswith(b'.rel'):
+            pos = info+start+offset
+            if not size or pos+size > len(data):
+                raise ValueError('Truncated archived module')
+            yield data[pos:pos+size]
+
+
+def relocations(data, head):
+    if head[11] % 8 or head[10]+head[11] > len(data):
+        raise ValueError('Invalid import table')
+    for pos in range(head[10], head[10]+head[11], 8):
+        owner, cursor = struct.unpack_from('>II', data, pos)
+        section = offset = 0
+        while True:
+            delta, kind, target, value = struct.unpack_from('>HBBI', data, cursor)
+            cursor += 8
+            offset += delta
+            if kind == 203:
+                break
+            if kind == 202:
+                section, offset = target, 0
+            elif kind not in (0, 201):
+                yield section, offset, kind, owner, target, value
+
+
+def load(profile, source):
+    from recomp_compression import YAZ0, decode
+    modules = {}
+    for i, item in enumerate(profile['inputs']):
+        raw = (source/f'module-{i}.bin').read_bytes()
+        if hashlib.sha256(raw).hexdigest() != item['sha256']:
+            raise ValueError('REL input differs from declared revision')
+        for payload in members(raw) if raw[:4] == b'RARC' else [raw]:
+            data = decode(YAZ0, payload, 8 << 20)[0] if payload[:4] == b'Yaz0' else payload
+            h = struct.unpack_from('>19I', data)
+            ident = h[0]
+            if not ident or ident in modules or h[7] != 3 or h[4] != 76 or h[12] >> 8 != 0x010101:
+                raise ValueError(f'Invalid or duplicate REL v3 module {ident}')
+            text, size = struct.unpack_from('>II', data, h[4]+8)
+            if (not 2 <= h[3] <= 4096 or text-1 < h[4]+8*h[3] or text & 3 != 1 or
+                    not size or size % 4 or text-1+size > len(data)):
+                raise ValueError('Invalid REL text')
+            modules[ident] = (data, h, text-1, size)
+    if len(modules) != profile['count']:
+        raise ValueError('Incomplete REL catalog')
+    return modules
+
+
+def main(product, source, tool, output, dol_symbols, compression, build):
+    bindings = build/'rel-decoder'
+    subprocess.run([sys.executable, '-B', compression/'tools/build_decoder.py',
+                    '--target-dir', build/'shared-compression/cargo',
+                    '--python-dir', bindings], check=True)
+    sys.path.insert(0, str(bindings))
+    profile = json.loads(product.read_bytes())['original']['disc']['rel']
+    modules = load(profile, source)
+    starts = {i:set(h[13:16]) for i, (_,h,_,_) in modules.items()}
+    pointers = {i:set() for i in modules}
+    for data, h, text, size in modules.values():
+        for section, offset, kind, target, index, value in relocations(data, h):
+            if target and index == 1:
+                if kind == 1:
+                    pointers[target].add(value)
+                elif kind in (4,5,6,10):
+                    starts[target].add(value)
+        for pc in range(0, size, 4):
+            word = unpack(data, text+pc)
+            if word & 0xfc000002 == 0x48000000:
+                # Include tail-call destinations of callback thunks. A
+                # relocated branch initially has a zero displacement.
+                disp = ((word & 0x03fffffc) ^ 0x02000000) - 0x02000000
+                dst = pc + disp
+                if disp and 0 <= dst < size:
+                    if word & 1 or (dst and unpack(data, text+dst-4) in (0x4e800020, 0x48000000)) or (
+                            unpack(data, text+dst) >> 16 == 0x9421):
+                        starts[h[0]].add(dst)
+            if pc and unpack(data, text+pc-4) == 0x4e800020 and word >> 16 == 0x9421:
+                starts[h[0]].add(pc)
+    declarations, refs, entries, includes = [], [], [], []
+    location = 0x70000000
+    for ident, (data, h, text, size) in sorted(modules.items()):
+        dest = output/str(ident)
+        if location+len(data) >= 0x80000000:
+            raise ValueError('REL catalog address limit exceeded')
+        # A tail call to an earlier function (often the common destructor)
+        # can span most of a module. Don't discard callback table entries
+        # after a return, a tail branch or at an ABI stack-frame prologue.
+        for pc in pointers[ident]:
+            if pc < 4 or pc >= size:
+                continue
+            prev = unpack(data, text+pc-4)
+            first = unpack(data, text+pc)
+            # A forward skip over another case is part of the same
+            # switch. Only an external or backward tail thunk counts.
+            thunk = prev == 0x48000000 or prev & 0xfe000003 == 0x4a000000
+            if prev == 0x4e800020 or thunk or first >> 16 == 0x9421:
+                starts[ident].add(pc)
+        symbols = write_map(data, text, size, starts[ident], pointers[ident], location+text, dest)
+        path = dest/'input.rel'
+        path.write_bytes(data)
+        # Changing one module or the adapter must not rebuild every
+        # translation unit. Only publish changed sources after emission.
+        with tempfile.TemporaryDirectory(dir=dest) as stage:
+            subprocess.run([tool,'function-native-rel','--guarded-addresses',path,symbols,stage,
+                            hex(location),dol_symbols], check=True)
+            for generated in Path(stage).iterdir():
+                target = dest/generated.name
+                if not target.is_file() or generated.read_bytes() != target.read_bytes():
+                    generated.replace(target)
+        location += (len(data)+0xffff) & ~0xffff
+        declarations.append(f'extern const DrNativeRelCode dr_native_rel_code_{ident};')
+        refs.append(f'&dr_native_rel_code_{ident}')
+        entries.append('{'+fields((text,h[3],h[8],0,*h[13:16]))+'}')
+        includes.append('include("$'+'{CMAKE_CURRENT_LIST_DIR}/'+str(ident)+'/native_rel_sources.cmake")')
+    (output/'rso.inc').write_text('#define WIILLR_REL_V3 1\n'+'\n'.join(declarations)+
+        '\nstatic const DrNativeRelCode* const dr_native_rel_codes[]={'+','.join(refs)+'};\n'
+        'static const WiiRso rso_catalog[]={\n'+',\n'.join(entries)+'};\n',encoding='ascii')
+    (output/'rso.cmake').write_text('\n'.join(includes)+'\n',encoding='ascii')
+
+
+if __name__ == '__main__':
+    main(*map(Path,sys.argv[1:]))

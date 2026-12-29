@@ -91,6 +91,12 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
         if row not in result:result.append(row)
     return result
 
+def disc_modules(disc):
+    if 'rso' in disc and 'rel' in disc:
+        raise ValueError('Mixed REL and RSO catalogs are not supported')
+    return disc.get('rel',disc.get('rso',{})).get('inputs',[])
+
+
 def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,directory:Path):
     """Keep the supported DOL and declared native module inputs. No keys or disc contents in receipts."""
     expected=program['disc']
@@ -98,7 +104,7 @@ def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,director
         dest=Path(tmp)/'inspection'
         cmd=[str(reader),'inspect',str(source)]
         if common_key:cmd.append(str(common_key.resolve(strict=True)))
-        modules=expected.get('rso',{}).get('inputs',[])
+        modules=disc_modules(expected)
         for item in modules:cmd.extend(['--module',item['path']])
         report=json.loads(subprocess.check_output([*cmd,'--extract',str(dest)]))
         boot=dest/'sys/main.dol'
@@ -237,7 +243,7 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
     files={str(p.relative_to(destination)).replace('\\','/'):digest(p)
            for p in catalog.rglob('*') if p.is_file() and 'temp' not in p.relative_to(catalog).parts}
     if disc:
-        for i,item in enumerate(programs[0]['disc'].get('rso',{}).get('inputs',[])):
+        for i,item in enumerate(disc_modules(programs[0]['disc'])):
             files[f'module-{i}.bin']=item['sha256']
     for name,url in DONORS.items():
         row=specification['providers'][name];path=destination/row['path']

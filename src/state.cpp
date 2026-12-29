@@ -10,6 +10,7 @@ bool wii_fs_state(WiiFs*,void*,size_t,bool);
 #include <recomp_persistence/state_envelope.hpp>
 #include <recomp_persistence/sha256.hpp>
 #include <memory>
+#include <vector>
 #include <cstring>
 #include <cstdio>
 #include <stdexcept>
@@ -42,7 +43,8 @@ retro::state::StateIdentity identity(WiiGx& gx) {
     return id;
 }
 struct Image {
-    WiiStateCode code{};
+    bool decrementer{};
+    std::vector<u32> modules=std::vector<u32>(wii_state_module_count());
     WiiStateQueue queue{};
     Bytes regs,bt,dsp,gpu;
     u32 pos=0;
@@ -62,7 +64,8 @@ struct Image {
 #define RANGE(obj,first,end) span(&(obj).first,offsetof(std::remove_reference_t<decltype(obj)>,end)-offsetof(std::remove_reference_t<decltype(obj)>,first))
         u8 files[4096]{};
         if(!load)check(wii_fs_state(i.fs,files,sizeof files,false),"NAND descriptor capture");
-        field(code,queue,files);
+        field(decrementer,queue,files);
+        if(!modules.empty())span(modules.data(),modules.size()*sizeof(u32));
         if(load)check(wii_fs_state(i.fs,files,sizeof files,true),"NAND descriptor restore");
         PREFIX(c,external_read);field(c.cycles);
         PREFIX(m.pi,refresh_hook);field(m.ipc,m.mi);
@@ -89,7 +92,7 @@ struct Image {
     }
     void capture(WiiGx& g,const GcnllrNativeGxCheckpointApi& api) {
         auto& m=*g.machine;
-        check(wii_state_code(g.cpu,&code,false) && wii_state_queue(&m.ios,&queue,false),"scheduler capture");
+        check(wii_state_code(g.cpu,&decrementer,modules.data(),false) && wii_state_queue(&m.ios,&queue,false),"scheduler capture");
         machine(g,false);
         if(m.ios.bluetooth) {
             bt.resize(1024*1024);
@@ -138,7 +141,7 @@ struct Image {
         check(wii_state_queue(&m.ios,&queue,true),"IOS restore");
         check(gcn_dsp_engine_restore(m.dsp.engine,dsp.data(),dsp.size()),"DSP restore");
         check(api.restore(gpu.data(),gpu.size()),"GPU restore");
-        check(wii_state_code(&c,&code,true),"compiled module restore");
+        check(wii_state_code(&c,&decrementer,modules.data(),true),"compiled module restore");
         if(g.scanout_width && g.scanout_height) {
             const u64 extent=u64(g.scanout_height-1)*g.scanout_stride+u64(g.scanout_width)*2;
             u32 available=0;

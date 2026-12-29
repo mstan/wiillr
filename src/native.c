@@ -225,23 +225,38 @@ void wii_native_summary(void){
 #ifdef RECOMP_LAUNCHER
 #include "state.h"
 #include "cpu/native_boundary.h"
-bool wii_state_code(CPUState* cpu,WiiStateCode* state,bool load) {
-    if(!load) {
-        state->decrementer=*ppc_native_decrementer_pending();
+size_t wii_state_module_count(void) {
 #if WIILLR_FUNCTIONS && defined(WIILLR_RSO_CATALOG)
-        _Static_assert(RSO_COUNT<=128,"extend state module list");
-        for(unsigned i=0;i<RSO_COUNT;++i)state->base[i]=runtime.rso[i].base;
+    return RSO_COUNT;
+#else
+    return 0;
+#endif
+}
+
+bool wii_state_code(CPUState* cpu,bool* decrementer,u32* bases,bool load) {
+    if(!load) {
+        *decrementer=*ppc_native_decrementer_pending();
+#if WIILLR_FUNCTIONS && defined(WIILLR_RSO_CATALOG)
+        for(unsigned i=0;i<RSO_COUNT;++i) {
+            bases[i]=runtime.rso[i].base;
+#ifdef WIILLR_REL_V3
+            // A state can also be requested after checked SDK execution.
+            // The unlinked section table is file-relative again.
+            if(bases[i] && dr_native_read_be(cpu->ram+(bases[i]-GC_RAM_BASE)+16,4)==76)
+                bases[i]=0;
+#endif
+        }
 #endif
         return true;
     }
-    ppc_restore_decrementer(state->decrementer);
+    ppc_restore_decrementer(*decrementer);
     wii_native_install();
 #if WIILLR_FUNCTIONS
     if(!function_install(cpu))return false;
     function_refresh_entries(&runtime);
 #if defined(WIILLR_RSO_CATALOG)
     for(unsigned i=0;i<RSO_COUNT;++i)
-        if(state->base[i] && !rso_publish(&runtime,i,state->base[i]))return false;
+        if(bases[i] && !rso_publish(&runtime,i,bases[i]))return false;
 #endif
 #endif
     return true;

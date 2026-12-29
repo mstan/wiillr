@@ -20,6 +20,21 @@ revision, IOS, title identity and main DOL digest before generating the
 catalog. This path supports a single main executable. Titles loading other
 programs also need their runtime program definitions.
 
+A disc with dynamically linked REL v3 programs declares `original.disc.rel`
+in `product.json`. Set `count` to the number of distinct module IDs and
+`inputs` to an ordered list of objects with `path` (exact disc filesystem
+path) and `sha256` (digest of the original file). List each loose REL and
+each RARC containing RELs once. The build verifies the inputs, decodes
+Yaz0 through recomp-compression-core and generates native functions for
+the single executable section in each module. In the product CMake file,
+set `WIILLR_DISC_REL_LINK` and `WIILLR_DISC_REL_UNLINK` to the verified SDK
+function entries that return the link and unlink results. If two wrappers
+tail-call a common link implementation, bind the returning implementation.
+This uses the same guarded
+PowerPC emitter as the main program. The game's loader still chooses the
+live addresses and links the imports. Save states retain the active
+locations in catalog order and validate them against the restored code.
+
 For an unpackaged development build, add `--no-package --cmake-definition
 WIILLR_DEVELOPMENT=ON`. The resulting `bin/game.ini` describes the title.
 Use the matching runtime libraries from the build products. On first launch,

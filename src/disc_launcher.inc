@@ -87,7 +87,7 @@ static const DiscMod disc_features[]={
 #else
      "Click in play to capture the mouse. Point freely in menus. "
 #endif
-     "Press Esc or F1 for settings. A gamepad uses its own bindings in Controls.",&wii_mouse_enabled},
+     "Press F1 for settings. A gamepad uses its own bindings in Controls.",&wii_mouse_enabled},
 #endif
     {"wii.internal-resolution","internal-resolution","Internal resolution","Display",
      "Render the game at a higher resolution for sharper edges. Turn off for original resolution.",&upscale},
