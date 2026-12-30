@@ -133,8 +133,14 @@ def main(product, source, tool, output, dol_symbols, compression, build):
     modules = load(profile, source)
     starts = {i:set(h[13:16]) for i, (_,h,_,_) in modules.items()}
     pointers = {i:set() for i in modules}
+    # REL24 branches to another image are rebound by OSLink. Their stored
+    # displacement can look like a forward jump across callback entries.
+    external_tails = {i:set() for i in modules}
     for data, h, text, size in modules.values():
         for section, offset, kind, target, index, value in relocations(data, h):
+            if (section == 1 and kind == 10 and target != h[0] and offset + 4 <= size
+                    and unpack(data, text+offset) & 0xfc000003 == 0x48000000):
+                external_tails[h[0]].add(offset+4)
             if target and index == 1:
                 if kind == 1:
                     pointers[target].add(value)
@@ -170,7 +176,7 @@ def main(product, source, tool, output, dol_symbols, compression, build):
             # A forward skip over another case is part of the same
             # switch. Only an external or backward tail thunk counts.
             thunk = prev == 0x48000000 or prev & 0xfe000003 == 0x4a000000
-            if prev == 0x4e800020 or thunk or first >> 16 == 0x9421:
+            if pc in external_tails[ident] or prev == 0x4e800020 or thunk or first >> 16 == 0x9421:
                 starts[ident].add(pc)
         symbols = write_map(data, text, size, starts[ident], pointers[ident], location+text, dest)
         path = dest/'input.rel'
