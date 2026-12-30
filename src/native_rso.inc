@@ -183,7 +183,8 @@ static void rel_transition(DrNativeCpu* native,u32 pc,u32 header,bool loading) {
 
 /* Invalidate the whole native stack even if the write occurred while
  * another fiber owned the processor. Never move bias under a live frame. */
-static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,bool withdraw) {
+typedef enum { RSO_PROBE, RSO_WRITE, RSO_INVALIDATE } RsoChange;
+static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,RsoChange change) {
     const u32 address=GC_RAM_BASE+offset;
     bool changed=false;
     for(size_t i=0;i<dr_native_rel_code_count;++i) {
@@ -196,8 +197,19 @@ static bool rso_written(GcnNativeMachine* m,u32 offset,u32 size,bool withdraw) {
         // withdraws it when it rewrites the section table.
         if(address>=base+4 && (u64)address+size<=base+12)continue;
 #endif
-        if(!withdraw)return true;
-        const bool code_only=address>=base+rso_catalog[i].text;
+        if(change==RSO_PROBE)return true;
+        const u32 text=base+rso_catalog[i].text;
+        bool code_only=address>=text;
+#ifdef WIILLR_REL_V3
+        // OSLink flushes a sibling's executable section after resolving a
+        // late import. icbi rounds the first address down to a 32-byte
+        // line, which may also cover the end of the section table.
+        // Still withdraw all entries. Permit rso_publish to revalidate
+        // the same mapping, as for any other text invalidation. An actual
+        // header write or unlink still cancels the repair.
+        if(change==RSO_INVALIDATE && size==32 && address==(text&~31u))
+            code_only=true;
+#endif
         if(live->base)rso_withdraw(m,i,code_only);
         else if(!code_only)live->repair=0;
         changed=true;
