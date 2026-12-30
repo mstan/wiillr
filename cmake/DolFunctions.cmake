@@ -131,7 +131,11 @@ if(WIILLR_NATIVE_OUTPUT AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   # Older function providers keep observing reads on the protected view.
   file(STRINGS "${_provider}/src/backend/native_function_abi.h" _read_spans
        REGEX "dr_native_read_span\\(" LIMIT_COUNT 1)
-  if(_read_spans AND _read_alias)
+  file(STRINGS "${_provider}/src/backend/native_function_abi.h" _store_spans
+       REGEX "dr_native_store_span" LIMIT_COUNT 1)
+  if(_store_spans AND _store_alias AND _read_alias)
+    target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_READ_SPANS=2)
+  elseif(_read_spans AND _read_alias)
     target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_READ_SPANS=1)
   endif()
 endif()

@@ -175,6 +175,11 @@ if(WIILLR_NATIVE_OUTPUT AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   target_compile_definitions(gcn_runtime_core PRIVATE GCNLLR_PAGE_BACKED_RAM=1)
   file(STRINGS "${WIILLR_CORE_SOURCE_DIR}/include/memory/write_epoch.h" _read_alias
        REGEX "gcn_mem1_read_alias\\(" LIMIT_COUNT 1)
+  file(STRINGS "${WIILLR_CORE_SOURCE_DIR}/include/memory/write_epoch.h" _store_alias
+       REGEX "gcn_mem1_store_alias" LIMIT_COUNT 1)
+  if(_store_alias)
+    set_property(SOURCE src/gx_output.c APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_RAM_STORE_ALIAS=1)
+  endif()
   if(_read_alias)
     set_property(SOURCE src/gx_output.c APPEND PROPERTY COMPILE_DEFINITIONS WIILLR_RAM_ALIAS=1)
   endif()

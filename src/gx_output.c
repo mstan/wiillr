@@ -42,7 +42,8 @@ typedef struct {
     u32 ram_size,bank2_size;
     u8* bank2;
     const u8 *read1,*read2;
-    u64 disjoint_reads;
+    u8 *writer1,*writer2;
+    u64 disjoint_reads,disjoint_stores;
     const GcWiiNativeOutputApi* completion;
     u32 page_size,page_count;
     DWORD thread;
@@ -106,6 +107,23 @@ u8* dr_native_read_span(u8* primary,u32 physical,unsigned size) {
        gcn_resident_memory_owned_range(o->memory,offset,size))return primary;
     ++o->disjoint_reads;
     return (u8*)(alias+local);
+}
+/* A mixed window is writable. Do not expose the read-only view to it.
+ * The caller has already admitted a direct, single-page store. Only the
+ * live owner can prove that every byte misses every retained row. */
+u8* dr_native_store_span(u8* primary,u32 physical,unsigned size) {
+    Output* o=active;
+    u32 offset;
+    if(!o || GetCurrentThreadId()!=o->thread || o->failed || o->materializing ||
+       !size || size>4096 || (physical&4095u)>4096u-size ||
+       !offset_for(o,physical,size,&offset) || o->armed[offset/o->page_size]!=1)return primary;
+    const bool second=offset>=o->ram_size;
+    const u32 local=second?offset-o->ram_size:offset;
+    u8* alias=second?o->writer2:o->writer1;
+    if(!alias || primary!=(second?o->bank2:o->ram)+local ||
+       gcn_resident_memory_owned_range(o->memory,offset,size))return primary;
+    ++o->disjoint_stores;
+    return alias+local;
 }
 static bool dedicated_bank(u8* ptr,u32 size,u32 page) {
     MEMORY_BASIC_INFORMATION info;
@@ -284,6 +302,10 @@ bool wii_gx_output_open(WiiGx* g) {
 #if WIILLR_RAM_ALIAS
     o->read1=gcn_mem1_read_alias(o->ram);
     o->read2=gcn_mem1_read_alias(o->bank2);
+#if WIILLR_RAM_STORE_ALIAS
+    o->writer1=gcn_mem1_store_alias(o->ram);
+    o->writer2=gcn_mem1_store_alias(o->bank2);
+#endif
 #endif
     o->pages=calloc(o->page_count,1);o->armed=calloc(o->page_count,1);
     if(o->pages && o->armed) {
@@ -302,6 +324,7 @@ bool wii_gx_output_close(WiiGx* g) {
     o->memory=NULL;RemoveVectoredExceptionHandler(o->handler);active=NULL;g->output=NULL;
     memset(dr_native_read_pages,0,sizeof dr_native_read_pages);
 #if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+    fprintf(stderr,"[native-output] disjoint_stores=%llu\n",(unsigned long long)o->disjoint_stores);
     fprintf(stderr,"[native-output] disjoint_reads=%llu\n",(unsigned long long)o->disjoint_reads);
 #endif
     fprintf(stderr,"[native-output] faults=%llu resident_presents=%llu eager_bank_copies=%llu\n",
