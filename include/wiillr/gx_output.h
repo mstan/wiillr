@@ -6,6 +6,7 @@
 #include <gcnllr/native_output.h>
 /* Build-selected guarded MEM1 and MEM2 output. Unsupported hosts retain eager output.
  * All publication/materialization/release occurs on this machine thread. */
+bool wii_gx_output_store(WiiGx* g,u32 address,u8* dest,const u8* bytes,u32 size);
 bool wii_gx_output_open(WiiGx*);
 bool wii_gx_output_close(WiiGx*);
 /* Bind only to this live guarded owner. NULL leaves the physical floor.

@@ -44,7 +44,8 @@ typedef struct {
     u32 page_size,page_count;
     DWORD thread;
     void* handler;
-    bool materializing,failed;
+    u64 materializing;
+    bool failed;
     u64 faults,eager_copies,resident_presents;
 #if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
     u64 page_aligned,shared_edges;
@@ -152,9 +153,9 @@ static bool materialize(void* user,const GcnResidentCopy* copy) {
     // The materializer only writes its real retained bytes. Its callback must
     // bypass access guards; no guest access occurs until protection is restored.
     if(!protect_rows(o,&copy->destination,false))return false;
-    o->materializing=true;
+    o->materializing=copy->token;
     const bool ok=o->gx->api->materialize_copy(copy->token)!=0;
-    o->materializing=false;
+    o->materializing=0;
     if(!ok) {o->failed=true;(void)protect_rows(o,&copy->destination,true);}
     return ok;
 }
@@ -317,7 +318,11 @@ int wii_gx_output_own(void* user,const GcnllrNativeGxCopy* c) {
     if(offset%o->page_size)++o->shared_edges;else ++o->page_aligned;
 #endif
     const GcnResidentRows rows={offset,c->row_bytes,c->rows,c->stride};
-    if(!gcn_resident_memory_publish(o->memory,c->token,&rows,NULL) || o->failed || !protect_rows(o,&rows,true))return 0;
+    const bool slice=!(c->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) &&
+        (g->api->capabilities&GCNLLR_NATIVE_GX_SLICED_TEXTURE_COPIES);
+    if(!(slice ? gcn_resident_memory_publish_slices(o->memory,c->token,&rows,NULL) :
+                 gcn_resident_memory_publish(o->memory,c->token,&rows,NULL)) ||
+       o->failed || !protect_rows(o,&rows,true))return 0;
     logical_write(g,c);return 1;
 }
 int wii_gx_output_pending(void* user,u32 address,u32 size) {
@@ -361,3 +366,27 @@ int wii_gx_output_pending(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 0;
 int wii_gx_output_prepare(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 1;}
 int wii_gx_output_present(WiiGx* g,u32 a,u32 w,u32 h,u32 s){(void)g;(void)a;(void)w;(void)h;(void)s;return 0;}
 #endif
+
+bool wii_gx_output_store(WiiGx* g,u32 address,u8* dest,const u8* bytes,u32 size) {
+#if defined(_WIN32) && defined(_WIN64) && WIILLR_NATIVE_OUTPUT
+    Output* o=g->output;
+    if(o && o->materializing) {
+        /* A later copy may own part of this immutable image. Never restore
+         * the old bytes there, even if the new owner already retired. */
+        u32 offset,first,length;
+        if(!offset_for(o,address&0x1fffffffu,size,&offset))return false;
+        const u32 limit=offset+size;
+        u32 cursor=offset;
+        while(cursor<limit && gcn_resident_memory_next_span(o->memory,o->materializing,
+                                                           cursor,limit-cursor,&first,&length)) {
+            memcpy(dest+(first-offset),bytes+(first-offset),length);
+            cursor=first+length;
+        }
+        return true;
+    }
+#else
+    (void)g;(void)address;
+#endif
+    memcpy(dest,bytes,size);
+    return true;
+}

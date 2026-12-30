@@ -338,7 +338,7 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,u32 flags,
     WiiGx* g=user;GcnllrNativeGxMemory range;
     if(!resolve(user,address,size,&range))return 0;
     if(!(flags&GCNLLR_NATIVE_GX_COPY_MATERIALIZING) && !wii_gx_output_prepare(g,address,size))return 0;
-    memcpy(range.bytes,bytes,size);
+    if(!wii_gx_output_store(g,address,range.bytes,bytes,size))return 0;
     if((flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) && width && height && stride>=width*2ull &&
        (u64)stride*(height-1)+width*2ull<=size) {
         g->copy_address=address;g->copy_width=width;g->copy_height=height;g->copy_stride=stride;
