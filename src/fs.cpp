@@ -336,10 +336,10 @@ extern "C" int32_t wii_fs_network_config_write(WiiFs* s,const uint8_t* data) {
     return wrote && *wrote==WIILLR_NETWORK_CONFIG_SIZE?0:-117;
   }catch(const std::exception&){return -117;}
 }
-extern "C" bool wii_fs_bind_disc(WiiFs* s,const uint8_t id[6]) {
+extern "C" bool wii_fs_bind_disc(WiiFs* s,uint64_t title,uint16_t group) {
   try {
-    if(!s || !id || s->boot_gid!=(uint16_t(id[4])<<8|id[5]))return false;
-    const uint64_t title=UINT64_C(0x0001000000000000)|be32(id);
+    const uint32_t kind=uint32_t(title>>32);
+    if(!s || s->boot_gid!=group || (kind!=0x10000 && kind!=0x10004))return false;
     File::IOFile users((s->root/"sys/uid.sys").generic_string(),"rb");
     if(!users || users.GetSize()%12 || users.GetSize()>0x100000)return false;
     uint8_t record[12];unsigned matches=0;
@@ -351,9 +351,10 @@ extern "C" bool wii_fs_bind_disc(WiiFs* s,const uint8_t id[6]) {
     if(matches!=1)return false;
     const nand::Modes parent{nand::Mode::ReadWrite,nand::Mode::Read,nand::Mode::Read};
     const nand::Modes save{nand::Mode::ReadWrite,nand::Mode::None,nand::Mode::None};
-    char root[48];std::snprintf(root,sizeof root,"/title/00010000/%08x",uint32_t(title));
+    const char* category=kind==0x10004?"/title/00010004":"/title/00010000";
+    char root[48];std::snprintf(root,sizeof root,"%s/%08x",category,uint32_t(title));
     const std::string data=std::string(root)+"/data";
-    for(const char* path:{"/title","/title/00010000",static_cast<const char*>(root),data.c_str()}) {
+    for(const char* path:{"/title",category,static_cast<const char*>(root),data.c_str()}) {
       const auto rc=s->backend.CreateDirectory(0,0,path,0,parent);
       if((rc!=nand::ResultCode::Success && rc!=nand::ResultCode::AlreadyExists) ||
          !fs::is_directory(s->root/(path+1)))return false;

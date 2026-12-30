@@ -40,6 +40,8 @@ if(NOT _disc_id MATCHES "^[A-Z0-9]+$" OR NOT _disc_boot MATCHES "^title/0001000[
    OR NOT _disc_dol_sha256 MATCHES "^[0-9a-f]+$")
   message(FATAL_ERROR "Invalid Wii disc product")
 endif()
+string(SUBSTRING "${_disc_boot}" 6 8 _disc_kind)
+string(SUBSTRING "${_disc_boot}" 15 8 _disc_code)
 foreach(_key IN ITEMS number revision ios gid)
   if(NOT _disc_${_key} MATCHES "^[0-9]+$")
     message(FATAL_ERROR "Invalid numeric disc property: ${_key}")

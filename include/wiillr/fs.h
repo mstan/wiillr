@@ -25,7 +25,7 @@ bool wii_es_read_verified_content(WiiFs*,uint64_t title,uint32_t index,uint8_t**
 /* The marked profile must be an isolated writable copy, never the input NAND. */
 WiiFs* wii_fs_mount(const char* profile,uint32_t uid,uint16_t gid);
 /* The mounted disc supplies its own identity, independent of installed titles. */
-bool wii_fs_bind_disc(WiiFs*,const uint8_t id[6]);
+bool wii_fs_bind_disc(WiiFs*,uint64_t title,uint16_t group);
 void wii_fs_unmount(WiiFs*);
 bool wii_fs_boot_title(WiiFs*,uint64_t* title);
 /* Hidden local welcome mod: persistent backend switch (missing means enabled).

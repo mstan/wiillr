@@ -722,7 +722,7 @@ static int run(int argc, char** argv) {
             fprintf(stderr,"invalid disc or requested IOS differs\n");wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }
 #ifdef WIILLR_DISC_PRODUCT
-        if(launcher && !wii_fs_bind_disc(nand,cpu.ram)) {
+        if(launcher && !wii_fs_bind_disc(nand,wii_disc_title(disc),wii_disc_group(disc))) {
             fprintf(stderr,"Could not prepare the disc save directory\n");
             wii_disc_close(disc);wii_fs_unmount(nand);cpu_free(&cpu);return 2;
         }

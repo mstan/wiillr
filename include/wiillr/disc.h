@@ -31,6 +31,8 @@ uint32_t wii_disc_ios(const WiiDisc*);
 uint64_t wii_disc_partition(const WiiDisc*);
 /* Logical disc size: the original disc, whatever the container. */
 uint64_t wii_disc_size(const WiiDisc*);
+uint64_t wii_disc_title(const WiiDisc*);
+uint16_t wii_disc_group(const WiiDisc*);
 bool wii_disc_boot_header(WiiDisc*,void* output,size_t size);
 /* Stable container name from the core: wii-iso, wii-ciso, gcz, wia, rvz, wbfs. */
 const char* wii_disc_container(const WiiDisc*);
