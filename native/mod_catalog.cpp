@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wiillr/mod_catalog.h"
 #include <recomp_mod.h>
+#if WIILLR_VISUAL_REMIX
+#include "wiillr/remix.h"
+#endif
 #include <recomp_persistence/atomic_file.h>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +36,7 @@ struct Catalog {
     const RecompLauncherCModProvider* product{};
     RecompLauncherCModProvider composite{};
     std::vector<std::string> packages;
+    std::string game;
 } catalog;
 
 fs::path from_utf8(const char* text) {
@@ -104,6 +108,21 @@ void activate_widescreen() {
     if(catalog.renderer_views && !rmod_option_get(catalog.context,Option,aspect,sizeof aspect))std::strcpy(aspect,"fit");
     catalog.activated_wide=true;catalog.activated_view=view_for(aspect);
 }
+
+#if WIILLR_VISUAL_REMIX
+// Called by the mod core only when an enabled feature of the committed
+// selection names the plugin. The package's own folder is all it reads.
+void activate_remix() {
+    char manifest[32768];
+    std::string root;
+    // Every installed package has its manifest at the package root.
+    if(rmod_asset_get(catalog.context,"manifest.toml",manifest,sizeof manifest))root=manifest;
+    const auto slash=root.find_last_of("/\\");
+    root.resize(slash==std::string::npos?0:slash);
+    // An unresolved root is passed on empty: the adapter reports it.
+    (void)wii_remix_activate_package(catalog.game.c_str(),catalog.game.c_str(),root.c_str(),nullptr,0);
+}
+#endif
 
 bool builtin_state(bool* enabled,std::string* aspect) {
     if(!catalog.ready)return false;
@@ -343,7 +362,7 @@ extern "C" bool wii_mod_catalog_open(const char* directory,const char* game_id,
     if(catalog.context)rmod_destroy(catalog.context);
     const bool running_known=catalog.running_known,running_wide=catalog.running_wide;
     catalog=Catalog{};catalog.running_known=running_known;catalog.running_wide=running_wide;
-    catalog.renderer_views=renderer_views;
+    catalog.renderer_views=renderer_views;catalog.game=game_id?game_id:"";
     try {
         if(!directory || !*directory || !game_id || !*game_id || !original_sha256)
             throw std::runtime_error("No mod catalog target");
@@ -353,8 +372,13 @@ extern "C" bool wii_mod_catalog_open(const char* directory,const char* game_id,
             throw std::runtime_error("Cannot write the built-in Widescreen package");
         catalog.context=rmod_create();
         if(!catalog.context)throw std::runtime_error("Cannot create the mod catalog");
-        if(!rmod_register_plugin(catalog.context,Plugin,nullptr,activate_widescreen) ||
-           !rmod_initialize(catalog.context,to_utf8(root).c_str(),game_id,sha.c_str()))
+        if(!rmod_register_plugin(catalog.context,Plugin,nullptr,activate_widescreen)
+#if WIILLR_VISUAL_REMIX
+           // Registration alone changes nothing. A build without the adapter
+           // does not know this plugin and refuses a package that names it.
+           || !rmod_register_plugin(catalog.context,WII_REMIX_PLUGIN_ID,nullptr,activate_remix)
+#endif
+           || !rmod_initialize(catalog.context,to_utf8(root).c_str(),game_id,sha.c_str()))
             throw std::runtime_error(rmod_error(catalog.context));
     } catch(const std::exception& error) {
         catalog.error=error.what();
@@ -382,6 +406,10 @@ extern "C" const RecompLauncherCModProvider* wii_mod_catalog_provider(const Reco
 extern "C" bool wii_mod_catalog_activate(void) {
     if(!catalog.ready)return false;
     catalog.activated_wide=false;catalog.activated_view=WII_VIEW_ORIGINAL;
+#if WIILLR_VISUAL_REMIX
+    // A remix runs only while this activation names it.
+    wii_remix_shutdown();
+#endif
     if(!rmod_activate(catalog.context)) {
         // Nothing was committed (a launch that did not pass through PLAY's
         // commit): the staged selection keeps describing the view.

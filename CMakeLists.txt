@@ -742,6 +742,8 @@ if(WIILLR_DSP STREQUAL "hle")
   target_include_directories(test_wii_dsp_hle_memory PRIVATE ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
   add_test(NAME wii_dsp_hle_banks COMMAND test_wii_dsp_hle_memory)
 endif()
+# Optional and off by default. Not a required provider.
+include(cmake/VisualRemix.cmake)
 
 add_test(NAME wii_input_formats COMMAND "${Python3_EXECUTABLE}" -m unittest discover
   -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_*.py")

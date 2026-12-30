@@ -15,6 +15,9 @@
 #include "sha256.h"
 #include "wiillr/audio_host.h"
 #include "wiillr/mod_catalog.h"
+#if WIILLR_VISUAL_REMIX
+#include "wiillr/remix.h"
+#endif
 #include <recomp_mod/sha256.h>
 #include <recomp_persistence/atomic_file.h>
 #include <SDL3/SDL.h>
@@ -442,6 +445,9 @@ static void session_motion(WiiGx* gx,WiiBluetoothInput* remote,const GcWiiNative
 #endif
 static bool launcher_window(WiiGx* gx) {
     wii_audio_remote_fallback(settings.wii_remote_audio_fallback!=0);
+#if WIILLR_VISUAL_REMIX
+    wii_remix_recheck(); /* The view or internal resolution may have changed. */
+#endif
     static SDL_WindowID applied_window;
     static int applied_scale,applied_fullscreen,applied_view;
     const bool renderer=product_renderer_active(gx);

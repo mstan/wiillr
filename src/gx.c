@@ -8,6 +8,9 @@
 #include "wiillr/host_session.h"
 #include "wiillr/gx_output.h"
 #include "wiillr/keyboard.h"
+#if WIILLR_VISUAL_REMIX
+#include "wiillr/remix.h"
+#endif
 #include "memory/reservation.h"
 #include "cpu/native_code.h"
 #include <stdio.h>
@@ -433,6 +436,9 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
      * thread. Deferred providers need memory ownership before idle admission. */
     m->idle_memory_serial=(g->api->capabilities&GCNLLR_NATIVE_GX_SERIAL_RAM_WRITES)!=0;
     if(wii_machine_private_gather(m))m->gp.stream=&m->gx_stream;
+#if WIILLR_VISUAL_REMIX
+    wii_remix_recheck(); /* A new renderer session decides its own view. */
+#endif
     m->gx_fifo=fifo;m->gx_peek=g->api->peek?peek:NULL;m->gx_user=g;gcn_gp_set_drain_hook(&m->gp,drain,g);return true;
 }
 bool wii_gx_tick(WiiGx* g) {
@@ -474,7 +480,23 @@ bool wii_gx_tick(WiiGx* g) {
             }
 #endif
             const int resident=wii_gx_output_present(g,address,width,height,stride);
-            if(resident<0 || (!resident && !g->api->present(range.bytes,width,height,stride)))return false;
+            if(resident<0)return false;
+            const u8* shown=range.bytes;u32 shown_stride=stride;
+#if WIILLR_VISUAL_REMIX
+            /* An enabled remix package works on the finished scanout. Guest
+             * memory is only read; one null check when no package is enabled. */
+            if(wii_remix_active()) {
+                if(resident)wii_remix_note_resident();
+                else {
+                    u32 view_width=0,view_height=0;
+                    const bool enhanced=g->presentation && g->presentation->read_rgba &&
+                        g->presentation->read_rgba(NULL,0,&view_width,&view_height);
+                    const u8* remixed=wii_remix_scanout(range.bytes,width,height,stride,enhanced);
+                    if(remixed){shown=remixed;shown_stride=width*2u;}
+                }
+            }
+#endif
+            if(!resident && !g->api->present(shown,width,height,shown_stride))return false;
             g->scanout_address=address;g->scanout_width=width;g->scanout_height=height;g->scanout_stride=stride;
         }
     }

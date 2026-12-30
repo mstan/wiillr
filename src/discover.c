@@ -16,6 +16,9 @@
 #include "wiillr/host_session.h"
 #include "wiillr/guest_fault.h"
 #include "wiillr/review_hook.h"
+#if WIILLR_VISUAL_REMIX
+#include "wiillr/remix.h"
+#endif
 #ifdef RECOMP_LAUNCHER
 #include "wiillr/launcher.h"
 #include "state.h"
@@ -1034,6 +1037,10 @@ static int run(int argc, char** argv) {
         }
     }
     wii_gx_stop(&gx);
+#if WIILLR_VISUAL_REMIX
+    /* Nothing presents any more. Early error exits leave it to the process. */
+    wii_remix_shutdown();
+#endif
     if(disc && (cpu.halted || (stop && cpu.pc==stop))) {
         if(gcn_watch_len)gcn_ring_watch_dump_stderr(64);
         fprintf(stderr,"disc discovery state pc=%08x lr=%08x ctr=%08x\n",cpu.pc,cpu.lr,cpu.ctr);
