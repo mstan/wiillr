@@ -262,7 +262,7 @@ bool wii_gx_output_open(WiiGx* g) {
     o->pages=calloc(o->page_count,1);o->armed=calloc(o->page_count,1);
     if(o->pages && o->armed) {
         const GcnResidentMemoryConfig c={o->ram_size+o->bank2_size,page,32,o->pages,o->page_count,materialize,release,o};
-        o->memory=gcn_resident_memory_create(&c);
+        o->memory=gcn_resident_memory_create_gpu(&c);
     }
     if(o->memory)o->handler=AddVectoredExceptionHandler(1,observe);
     if(!o->handler) {if(o->memory)gcn_resident_memory_destroy(o->memory);free(o->pages);free(o->armed);free(o);return false;}
