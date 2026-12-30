@@ -15,6 +15,22 @@ def unpack(data, offset):
     return struct.unpack_from('>I', data, offset)[0]
 
 
+def sibling_tail(data, text, size, dst, prev):
+    """Recognize adjacent argument setup thunks to the same earlier callee."""
+    if prev & 0xfe000003 != 0x4a000000:
+        return False
+    callee = dst - 4 + (prev & 0x03fffffc) - 0x04000000
+    if callee < 0:
+        return False
+    for pc in range(dst, size, 4):
+        ins = unpack(data, text+pc)
+        if ins & 0xfc1f0000 == 0x38000000 and 3 <= (ins >> 21 & 31) <= 10:
+            continue  # li into an ABI argument register
+        return (pc > dst and ins & 0xfe000003 == 0x4a000000
+                and pc + (ins & 0x03fffffc) - 0x04000000 == callee)
+    return False
+
+
 def u8_members(data):
     """Read program entries by index. Archive names never become host paths."""
     if len(data) < 32:
@@ -170,7 +186,7 @@ def main(product, source, tool, output, dol_symbols, compression, build):
                     prev = unpack(data, text+dst-4) if dst else 0
                     if word & 1 or prev == 0x48000000 or unpack(data, text+dst) >> 16 == 0x9421:
                         starts[h[0]].add(dst)
-                    elif prev == 0x4e800020:
+                    elif prev == 0x4e800020 or (disp > 0 and sibling_tail(data, text, size, dst, prev)):
                         if disp > 0:
                             forward_tails.add(dst)
                         else:
