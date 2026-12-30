@@ -837,6 +837,17 @@ static u32 function_checked_step(GcnNativeMachine* m,u32 pc) {
     m->checked_cycles+=cpu->cycles-before;
     native->work+=cpu->cycles-before;
     m->function_work=native->work;
+#if GC_WII_TAKEN_FP_TRAP
+    if(ok && cpu->exception==PPC_EXC_FP_UNAVAILABLE && !cpu->halted &&
+       !m->function_code_dirty && !m->failed && !m->quit && !native->resume &&
+       rfi==UINT32_MAX && owner==dr_native_read_be(cpu->ram+0xe4,4)) {
+        const u32 fault=cpu->srr0;
+        if(function_ram(m,fault-GC_RAM_BASE,4)) {
+            function_rearm(native,false);
+            if(function_deliver_fp(native,fault,true))return fault;
+        }
+    }
+#endif
     if(!ok || cpu->halted || cpu->exception ||
        (before==cpu->cycles && pc==cpu->pc) ||
        owner!=dr_native_read_be(cpu->ram+0xe4,4)) {
