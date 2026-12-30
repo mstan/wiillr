@@ -15,6 +15,27 @@ def unpack(data, offset):
     return struct.unpack_from('>I', data, offset)[0]
 
 
+def paired_forward_thunk(data, text, size, pc, pointers):
+    """Two address-taken argument shims can tail-call different later functions."""
+    if pc < 16 or pc+16 > size or pc-16 not in pointers:
+        return False
+    targets = []
+    for start in (pc-16, pc):
+        high, move, low, branch = struct.unpack_from('>4I', data, text+start)
+        # lis base,ha / mr r4,r3 / addi r3,base,lo / b function
+        base = (high >> 21) & 31
+        if (not base or high & 0xfc1f0000 != 0x3c000000 or move != 0x7c641b78
+                or low >> 16 != (0x3860 | base) or branch & 0xfe000003 != 0x48000000):
+            return False
+        target = start+12+(branch & 0x01fffffc)
+        if target < pc+16 or target+8 > size or unpack(data, text+target) >> 16 != 0x9421:
+            return False
+        if unpack(data, text+target+4) != 0x7c0802a6:
+            return False
+        targets.append(target)
+    return targets[0] != targets[1]
+
+
 def sibling_tail(data, text, size, dst, prev):
     """Recognize adjacent argument setup thunks to the same earlier callee."""
     if prev & 0xfe000003 != 0x4a000000:
@@ -224,9 +245,10 @@ def main(product, source, tool, output, dol_symbols, compression, build):
             prev = unpack(data, text+pc-4)
             first = unpack(data, text+pc)
             # A forward skip over another case is part of the same
-            # switch. Only an external or backward tail thunk counts.
+            # switch. Require paired, address-taken shims for forward tails.
             thunk = prev == 0x48000000 or prev & 0xfe000003 == 0x4a000000
-            if pc in external_tails[ident] or prev == 0x4e800020 or thunk or first >> 16 == 0x9421:
+            if pc in external_tails[ident] or prev == 0x4e800020 or thunk or first >> 16 == 0x9421 or \
+                    paired_forward_thunk(data, text, size, pc, pointers[ident]):
                 starts[ident].add(pc)
         symbols = write_map(data, text, size, starts[ident], pointers[ident], location+text, dest)
         path = dest/'input.rel'
