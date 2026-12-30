@@ -94,6 +94,10 @@ def dol_text_pages(path,code_ranges=()):
     still need their own captured identity and never match by address alone.
     """
     data=path.read_bytes()
+    pages,entry,text=_dol_pages(data,code_ranges)
+    return pages,dict(path=str(path),sha256=hashlib.sha256(data).hexdigest(),entry=entry,text_sections=text,code_ranges=list(code_ranges),pages=len(pages))
+
+def _dol_pages(data,code_ranges=()):
     if len(data)<0x100:raise ValueError('Short DOL header')
     word=lambda offset:struct.unpack_from('>I',data,offset)[0]
     sections=[];loaded={};text=[]
@@ -131,7 +135,8 @@ def dol_text_pages(path,code_ranges=()):
         for address in range(section['address']&~4095,(section['address']+section['size']+4095)&~4095,4096):
             page=bytes(loaded[address&0x3fffffff]);name=f'{address:08x}_{zlib.crc32(page):08x}.bin'
             pages[name]=(page,hashlib.sha256(page).hexdigest())
-    return pages,dict(path=str(path),sha256=sha(path),entry=entry,text_sections=text,code_ranges=list(code_ranges),pages=len(pages))
+    return pages,entry,text
+
 def loader_pages(path):
     """Static code at SDK load addresses. The runtime checks every page
     against live bytes, including any initialized data sharing that page."""
@@ -142,13 +147,20 @@ def loader_pages(path):
             entry&3 or body>0x130000 or trailer>0x4d0000):
         raise ValueError('Invalid SDK apploader layout')
     pages={}
-    # The second stage also executes with address translation off.
-    for base,part in ((0x81200000,data[32:32+body]),(0x81330000,data[32+body:]),
-                      (0x01330000,data[32+body:])):
-        for off in range(0,len(part),4096):
-            page=part[off:off+4096].ljust(4096,b'\0')
-            name=f'{base+off:08x}_{zlib.crc32(page):08x}.bin'
-            pages[name]=(page,hashlib.sha256(page).hexdigest())
+    boot=data[32:32+body]
+    for off in range(0,body,4096):
+        page=boot[off:off+4096].ljust(4096,b'\0')
+        name=f'{0x81200000+off:08x}_{zlib.crc32(page):08x}.bin'
+        pages[name]=(page,hashlib.sha256(page).hexdigest())
+    if trailer:
+        # The reboot stage is a DOL. Its file header is not loaded at the
+        # entry point. Resolve each section, including shared data pages.
+        reboot,_,_=_dol_pages(data[32+body:])
+        for name,value in reboot.items():
+            pages[name]=value
+            # Early execution also runs without address translation.
+            physical=int(name[:8],16)&0x3fffffff
+            pages[f'{physical:08x}'+name[8:]]=value
     return pages
 
 def main():
