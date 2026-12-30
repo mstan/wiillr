@@ -69,6 +69,7 @@ struct WiiDisc {
     uint32_t ios=0;
     std::array<uint8_t,0xd8> ticket_view{};
     bool has_view=false;
+    std::vector<uint8_t> tmd;
 };
 
 extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char* error,size_t capacity) {
@@ -94,9 +95,16 @@ extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char*
         /* The partition header and TMD are stored unencrypted. */
         std::array<uint8_t,0x2c0> header{};
         disc.read_into(game.offset,header.data(),header.size());
-        std::array<uint8_t,0x1e4> tmd{};
-        if(be32(header.data()+0x2a4)<tmd.size())fail("Wii partition TMD is truncated");
-        disc.read_into(game.offset+uint64_t(be32(header.data()+0x2a8))*4,tmd.data(),tmd.size());
+        auto& tmd=d->tmd;
+        const uint32_t length=be32(header.data()+0x2a4);
+        const uint64_t offset=uint64_t(be32(header.data()+0x2a8))*4;
+        const uint64_t data=uint64_t(be32(header.data()+0x2b8))*4;
+        if(length<0x1e4 || length>0x1e4+0xffff*36 || offset<header.size() || offset+length>data)
+            fail("Invalid Wii partition TMD extent");
+        tmd.resize(length);
+        disc.read_into(game.offset+offset,tmd.data(),tmd.size());
+        if(0x1e4u+36u*((uint32_t(tmd[0x1de])<<8)|tmd[0x1df])>length)
+            fail("Wii partition TMD content records are truncated");
         if(be32(tmd.data())!=0x10001 || be32(tmd.data()+0x184)!=1 ||
            std::memcmp(tmd.data()+0x18c,header.data()+0x1dc,8))
             fail("Wii partition TMD does not describe its ticket's title on an IOS");
@@ -123,6 +131,11 @@ extern "C" bool wii_disc_read(WiiDisc* d,uint64_t offset,void* destination,size_
 }
 extern "C" void wii_disc_close(WiiDisc* d){delete d;}
 extern "C" uint32_t wii_disc_ios(const WiiDisc* d){return d?d->ios:0;}
+extern "C" const uint8_t* wii_disc_tmd(const WiiDisc* d,uint32_t* size) {
+    if(!d || !size || d->tmd.empty())return nullptr;
+    *size=uint32_t(d->tmd.size());
+    return d->tmd.data();
+}
 extern "C" bool wii_disc_ticket_view(const WiiDisc* d,uint8_t* out) {
     if(!d || !d->has_view || !out)return false;
     std::memcpy(out,d->ticket_view.data(),d->ticket_view.size());

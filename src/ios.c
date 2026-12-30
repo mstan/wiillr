@@ -902,6 +902,31 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             if(!ios->result)mem_write32_cia(cpu,output,0,cpu->pc);
             return 1;
         }
+        if(operation==0x39 || operation==0x3a) {
+            /* DIGetTMDSize and DIGetTMD refer to the active partition,
+             * independently of the installed title database. */
+            ios->result=-1017;
+            const u32 inputs=operation==0x39?0:1;
+            if(read_be32(request+16)!=inputs || read_be32(request+20)!=1)return 1;
+            const u8* v=ios_memory(cpu,read_be32(request+24),&available);
+            if(!v || available<(inputs+1)*8)return 1;
+            u32 size;
+            const u8* tmd=wii_disc_tmd(ios->disc,&size);
+            if(!tmd)return 1;
+            const u32 out=read_be32(v+inputs*8),capacity=read_be32(v+inputs*8+4);
+            if(!ios_memory(cpu,out,&available) || capacity>available)return 1;
+            if(!inputs) {
+                if(capacity!=4)return 1;
+                mem_write32_cia(cpu,out,size,cpu->pc);
+            } else {
+                if(read_be32(v+4)!=4 || capacity<size)return 1;
+                const u8* limit=ios_memory(cpu,read_be32(v),&available);
+                if(!limit || available<4 || read_be32(limit)!=capacity)return 1;
+                for(u32 n=0;n<size;n++)mem_write8_cia(cpu,out+n,tmd[n],cpu->pc);
+            }
+            ios->result=0;
+            return 1;
+        }
         if(operation==0x1b) {
             ios->result=-1017;
             if(read_be32(request+16)!=1 || read_be32(request+20)!=1)return 1;
