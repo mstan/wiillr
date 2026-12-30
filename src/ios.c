@@ -911,7 +911,11 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             const u8* ticket=size?ios_memory(cpu,read_be32(vectors),&available):NULL;
             if(size && (size!=0x2a4 || !ticket || available<size))return 1;
             if(!ios_memory(cpu,output,&available) || available<0xd8)return 1;
-            u8 view[0xd8];ios->result=wii_es_ticket_view(ios->fs,ticket,size,view);
+            u8 view[0xd8];
+            /* A zero-length input asks for the running title. Disc boots
+             * have a mounted partition and need no installed channel. */
+            if(!size && ios->disc)ios->result=wii_disc_ticket_view(ios->disc,view)?0:-1017;
+            else ios->result=wii_es_ticket_view(ios->fs,ticket,size,view);
             if(!ios->result)for(u32 n=0;n<sizeof view;n++)mem_write8_cia(cpu,output+n,view[n],cpu->pc);
             return 1;
         }

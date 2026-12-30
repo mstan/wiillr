@@ -4,6 +4,7 @@
  * the core; this adapter selects the single game partition, reads its TMD for
  * the required IOS and gives the shared drive a plain logical image. */
 #include "wiillr/disc.h"
+#include "ticket_view.hpp"
 #include "wiillr/sha1.hpp"
 #include <recomp_image/nintendo_disc.hpp>
 #include <algorithm>
@@ -66,6 +67,8 @@ struct WiiDisc {
     size_t game=0;
     uint64_t partition=0,user_size=0;
     uint32_t ios=0;
+    std::array<uint8_t,0xd8> ticket_view{};
+    bool has_view=false;
 };
 
 extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char* error,size_t capacity) {
@@ -98,6 +101,7 @@ extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char*
            std::memcmp(tmd.data()+0x18c,header.data()+0x1dc,8))
             fail("Wii partition TMD does not describe its ticket's title on an IOS");
         d->ios=be32(tmd.data()+0x188);
+        d->has_view=wii_ticket_view_v0(header.data(),0x2a4,d->ticket_view.data());
         /* The first decrypted read applies the core's wrong-key H0 check. */
         std::array<uint8_t,0x440> boot{};
         disc.read_wii_partition(d->game,0,boot.data(),boot.size());
@@ -119,6 +123,11 @@ extern "C" bool wii_disc_read(WiiDisc* d,uint64_t offset,void* destination,size_
 }
 extern "C" void wii_disc_close(WiiDisc* d){delete d;}
 extern "C" uint32_t wii_disc_ios(const WiiDisc* d){return d?d->ios:0;}
+extern "C" bool wii_disc_ticket_view(const WiiDisc* d,uint8_t* out) {
+    if(!d || !d->has_view || !out)return false;
+    std::memcpy(out,d->ticket_view.data(),d->ticket_view.size());
+    return true;
+}
 extern "C" uint64_t wii_disc_partition(const WiiDisc* d){return d?d->partition:0;}
 extern "C" uint64_t wii_disc_size(const WiiDisc* d){return d?d->disc->size():0;}
 extern "C" bool wii_disc_boot_header(WiiDisc* d,void* output,size_t size){return size==0x440 && wii_disc_read(d,0,output,size);}
