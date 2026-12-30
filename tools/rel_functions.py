@@ -95,12 +95,18 @@ def relocations(data, head):
 
 
 def load(profile, source):
-    from recomp_compression import YAZ0, decode
+    from recomp_compression import LZ10, YAZ0, decode
     modules = {}
     for i, item in enumerate(profile['inputs']):
         raw = (source/f'module-{i}.bin').read_bytes()
         if hashlib.sha256(raw).hexdigest() != item['sha256']:
             raise ValueError('REL input differs from declared revision')
+        # A one-byte LZ10 marker alone is ambiguous with a raw module ID.
+        # Decode only a declared wrapper, after checking the original file.
+        if item.get('compression') == 'lz10':
+            raw = decode(LZ10, raw, 8 << 20)[0]
+        elif item.get('compression') is not None:
+            raise ValueError('Unsupported REL input compression')
         for payload in programs(raw):
             data = decode(YAZ0, payload, 8 << 20)[0] if payload[:4] == b'Yaz0' else payload
             h = struct.unpack_from('>19I', data)
