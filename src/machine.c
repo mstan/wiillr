@@ -492,6 +492,7 @@ void wii_machine_tick(WiiMachine* m, CPUState* cpu) {
     gcn_cost_enter(GCN_COST_AI);
     if(audio_clock)gcn_ai_tick((u32)elapsed);
     gcn_cost_enter(GCN_COST_DI);
+    gcn_si_advance(&m->si,cpu->cycles,NULL);
     gcn_di_tick(cpu, (u32)elapsed);
     gcn_cost_enter(GCN_COST_IOS);
     if(WIILLR_IOS_LLE && !wii_ios_lle_tick(m->ios_lle,cpu->cycles)) {

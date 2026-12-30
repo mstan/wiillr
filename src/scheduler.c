@@ -64,7 +64,7 @@ static u64 domain_deadline(void* user,u32 domain,u64 cursor) {
         return next;
     }
     case GCN_DOMAIN_IO: {
-        u64 next=WII_MACHINE_POLL_PERIOD;
+        u64 next=earlier(WII_MACHINE_POLL_PERIOD,gcn_si_deadline(&m->si,cursor));
         if(m->di.cmd_pending)next=earlier(next,m->di.pending_cycles?m->di.pending_cycles:1);
         if(m->ipc.interrupt_scheduled)next=earlier(next,distance(m->ipc.interrupt_at,cursor));
         if(WIILLR_IOS_NATIVE) {
@@ -108,6 +108,9 @@ static bool advance_devices(void* user,u32 domain,u64 elapsed,u64 target) {
         break;
     }
     case GCN_DOMAIN_IO:
+        /* Beam polling handles automatic pad samples only. Explicit SI
+         * transfers also need their request and reply deadlines served. */
+        gcn_si_advance(&m->si,target,NULL);
         gcn_cost_enter(GCN_COST_DI);gcn_di_tick(cpu,(u32)elapsed);
         gcn_cost_enter(GCN_COST_IOS);
         if(WIILLR_IOS_LLE)ok=wii_ios_lle_tick(m->ios_lle,target);

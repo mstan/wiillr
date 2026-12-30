@@ -450,6 +450,14 @@ extern "C" int32_t wii_es_ticket_view(WiiFs* s,const uint8_t* ticket,uint32_t si
     return wii_ticket_view_v0(ticket,size,view)?0:-1017;
   }catch(const std::exception&){return -117;}
 }
+extern "C" bool wii_es_native_ios_view(WiiFs* s,uint64_t title,const uint8_t* view) {
+  try {
+    if(!s || !view || !native_presence(s,title))return false;
+    uint8_t expected[0xd8];uint32_t count=0;
+    return !wii_es_ticket_views(s,title,expected,1,&count) && count==1 &&
+           !std::memcmp(view,expected,sizeof expected);
+  }catch(const std::exception&){return false;}
+}
 extern "C" int32_t wii_es_ticket_views(WiiFs* s,uint64_t title,uint8_t* output,uint32_t capacity,uint32_t* count) {
   try {
     if(!s || !count || (capacity && !output))return -1017;

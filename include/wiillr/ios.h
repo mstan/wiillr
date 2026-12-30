@@ -39,6 +39,7 @@ typedef struct {
     GcnDi* di; /* borrowed device; consumer owns storage, time and disc paths */
     WiiDisc* disc; /* borrowed verified partition for explicit disc discovery */
     bool di_initialized;
+    bool di_partition_closed; /* Initial disc boot already owns its game partition. */
     bool di_waiting;
     u8 di_wait_kind; /* 1: command completion, 2: actual cover closure */
     u32 di_message,di_fd;

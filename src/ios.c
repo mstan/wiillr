@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/ios.h"
+#include "wiillr/native_ios.h"
 #include "wiillr/guest_fault.h"
 #include "wiillr/host_session.h"
 #include "wiillr/network_profile.h"
@@ -215,6 +216,42 @@ static int unsupported_request(WiiIosNative* ios,s32 result,bool device,const ch
     ios->result=result;
     return 1; /* A real error reply follows the ordinary IPC ACK/reply path. */
 }
+/* Reopen only the same mounted game after an IOS restart. The original
+ * image reader remains the owner of all partition reads. Other partitions
+ * and external ticket/certificate inputs require separate handling. */
+static int di_reopen_game(WiiIosNative* ios,CPUState* cpu,const u8* request) {
+    if(ios->di_waiting || ios->di->cmd_pending)return IOS_DEFERRED;
+    ios->result=32;
+    if(!ios->disc || !ios->di->disc_present || !ios->fs ||
+       read_be32(request+16)!=3 || read_be32(request+20)!=2)return 1;
+    u32 available,size;
+    const u8* v=ios_memory(cpu,read_be32(request+24),&available);
+    if(v && available>=40 && getenv("WIILLR_IOS_TRACE"))
+        fprintf(stderr,"DI reopen packet=%u ticket=%u cert=%u metadata=%u result=%u\n",
+                read_be32(v+4),read_be32(v+12),read_be32(v+20),read_be32(v+28),read_be32(v+36));
+    if(!v || available<40 || read_be32(v+4)!=32 || read_be32(v+8) || read_be32(v+16))return 1;
+    const u8* packet=ios_memory(cpu,read_be32(v),&available);
+    if(!packet || available<32 || packet[0]!=0x8b ||
+       (u64)read_be32(packet+4)*4!=wii_disc_partition(ios->disc))return 1;
+    const u8* tmd=wii_disc_tmd(ios->disc,&size);
+    const u32 out=read_be32(v+24),capacity=read_be32(v+28),status=read_be32(v+32);
+    if(!tmd || capacity<size || read_be32(v+36)<4 || !out || !status ||
+       !ios_memory(cpu,out,&available) || available<capacity ||
+       !ios_memory(cpu,status,&available) || available<4)return 1;
+    u64 title;
+    u8 boot[0x440];
+    if(!wii_disc_boot_header(ios->disc,boot,sizeof boot) ||
+       !wii_fs_boot_title(ios->fs,&title) || read_be32(boot)!=(u32)title ||
+       read_be32(tmd+0x18c)!=(u32)(title>>32) || read_be32(tmd+0x190)!=(u32)title ||
+       read_be32(tmd+0x188)!=(read_be32(cpu->ram+0x3140)>>16)) {
+        ios->result=2;return 1;
+    }
+    for(u32 n=0;n<size;n++)mem_write8_cia(cpu,out+n,tmd[n],cpu->pc);
+    mem_write32_cia(cpu,status,0,cpu->pc);
+    ios->di_partition_closed=false;
+    ios->result=1;
+    return 1;
+}
 static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
     const u32 command=read_be32(request+12),input=read_be32(request+16),input_size=read_be32(request+20);
     const u32 output=read_be32(request+24),output_size=read_be32(request+28);
@@ -223,7 +260,11 @@ static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
     if(input_size!=32 || !packet || available<32) {ios->result=32;return 1;}
     u32 value;
     switch(command) {
+    case 0x8c:
+        if(ios->di_waiting || ios->di->cmd_pending)return IOS_DEFERRED;
+        ios->di_partition_closed=true;ios->result=1;return 1;
     case 0x71: {
+        if(ios->di_partition_closed){ios->result=2;return 1;}
         if(ios->di_waiting || ios->di->cmd_pending)return IOS_DEFERRED;
         /* Development partition route. No fake successful empty-drive read.
          * Timing and partition authentication remain unqualified. */
@@ -303,6 +344,38 @@ static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
     }
     mem_write32_cia(cpu,output,value,cpu->pc);ios->result=1;
     return 1;
+}
+enum { IOS_RELOAD_ACK=5 };
+/* A disc's startup code can restart its boot IOS before opening the
+ * controller devices. Keep the running Broadway title and mounted media.
+ * Never handle a different slot, installed IOS, or a live device reload
+ * through this startup path. */
+static bool restart_boot_ios(WiiIosNative* ios,CPUState* cpu,u64 title,const u8* view) {
+    const WiiNativeIosProfile* profile=wii_native_ios_profile(title);
+    if(!profile || !ios->disc || wii_disc_ios(ios->disc)!=(u32)title ||
+       ios->bluetooth || ios->di_waiting || ios->sd_event_message ||
+       !wii_es_native_ios_view(ios->fs,title,view))return false;
+    for(unsigned i=0;i<24;i++)
+        if(ios->descriptors[i]>8 || ios->descriptors[i]==5 || ios->keyboard_messages[i])return false;
+    lock_requests();
+    IpcRequests* q=find_requests(ios);
+    if(q && q->count){unlock_requests();return false;}
+    WiiNetwork* network=q?q->network:NULL;
+    if(q)q->network=NULL;
+    ios->network=NULL;
+    unlock_requests();
+    wii_network_destroy(network);
+    memset(ios->descriptors,0,sizeof ios->descriptors);
+    memset(ios->es_uids,0,sizeof ios->es_uids);
+    ios->event_waiting=ios->event_ready=false;
+    ios->event_message=ios->event_output=ios->event_fd=0;
+    ios->di_initialized=false;
+    ios->di_partition_closed=true;
+    ios->kd_suspend_count=ios->kd_shutdown_event=0;
+    ios->kd_shutdown_requested=false;
+    mem_write32_cia(cpu,0x80003140u,((u32)title<<16)|profile->revision,cpu->pc);
+    if(getenv("WIILLR_IOS_TRACE"))fprintf(stderr,"ES restarted native boot IOS %u\n",(u32)title);
+    return true;
 }
 static int execute(WiiIosNative* ios,CPUState* cpu) {
     u32 available;
@@ -400,6 +473,8 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
     }
     if(ios->command==6 && fd<24 && ios->descriptors[fd]==3 && ios->di)
         return di_ioctl(ios,cpu,request);
+    if(ios->command==7 && fd<24 && ios->descriptors[fd]==3 && ios->di && read_be32(request+12)==0x8b)
+        return di_reopen_game(ios,cpu,request);
     if((ios->command==6 || ios->command==7) && fd<24 && ios->descriptors[fd]==12) {
         if(!network_ready(ios)){ios->result=-22;return 1;}
         const int status=wii_network_submit(ios->network,cpu,ios->message,&ios->result);
@@ -726,6 +801,7 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
             const u8* id=ios_memory(cpu,read_be32(vectors),&available);if(!id || available<8)return 1;
             const u64 title=(u64)read_be32(id)<<32|read_be32(id+4);
             const u8* view=ios_memory(cpu,read_be32(vectors+8),&available);if(!view || available<0xd8)return 1;
+            if(restart_boot_ios(ios,cpu,title,view)){ios->result=0;return IOS_RELOAD_ACK;}
             if(!ios->validate_launch)return 0;
             WiiTitleLaunch launch={0};
             if(!wii_es_prepare_launch(ios->fs,title,view,&launch,&ios->result))return 0;
@@ -1134,6 +1210,15 @@ static bool tick_device(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
     /* Clearing a Y bit can precede the handler's IRQFLAG acknowledgment.
      * Reusing the mailbox during that interval can lose the next ACK. */
     if(!wii_ipc_ready(ipc))return true;
+    /* Successful IOS reload sends another ACK after the request ACK has
+     * retired. It does not overwrite the PPC command with a reply. */
+    if(ios->phase==3) {
+        if(cpu->cycles>=ios->ready_at) {
+            wii_ipc_write(ipc,12,8,cpu->cycles);
+            ios->phase=0;
+        }
+        return true;
+    }
     if(!ios->phase) {
         IpcRequest request;const unsigned queued=take_request(ios,cpu->cycles,&request);
         if(queued==2){ios->message=request.message;ios->ready_at=request.ready_at;ios->phase=1;}
@@ -1156,7 +1241,9 @@ static bool tick_device(WiiIosNative* ios,WiiIpc* ipc,CPUState* cpu) {
          * completion below must remain deliverable before we retry it. */
         if(status!=IOS_DEFERRED) {
             wii_ipc_write(ipc,12,12,cpu->cycles);
-            ios->ready_at=cpu->cycles+6000;ios->phase=status>=2?0:2;return true;
+            ios->ready_at=cpu->cycles+6000;
+            ios->phase=status==IOS_RELOAD_ACK?3:(status>=2?0:2);
+            return true;
         }
     }
     if(ios->bluetooth && !ipc->y) {
