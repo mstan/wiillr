@@ -116,6 +116,14 @@ target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_GUARDED_ADDRESSES=
   DR_NATIVE_WRITE_ONLY_MASK=3u DR_NATIVE_STORE_MAP_ONLY=1 DR_NATIVE_RAM_VIEW=1
   DR_NATIVE_PRIVATE_GATHER_ADMISSION=1
   DR_NATIVE_STACK_SPANS=1 DR_NATIVE_LINEAR_MEM1=1 DR_NATIVE_DIRECT_PAGE_VALUE=1u)
+if(WIILLR_NATIVE_OUTPUT AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  # Older function providers keep observing reads on the protected view.
+  file(STRINGS "${_provider}/src/backend/native_function_abi.h" _read_spans
+       REGEX "dr_native_read_span\\(" LIMIT_COUNT 1)
+  if(_read_spans AND _read_alias)
+    target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_READ_SPANS=1)
+  endif()
+endif()
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(wii_dol_functions PRIVATE -ffp-contract=off -fexceptions)
 endif()

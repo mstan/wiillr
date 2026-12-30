@@ -7,6 +7,7 @@
 #include <gcnllr/resident_memory.h>
 #include <cpu/native_code.h>
 #include <memory/reservation.h>
+#include <memory/write_epoch.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -40,6 +41,8 @@ typedef struct {
     u8* ram;
     u32 ram_size,bank2_size;
     u8* bank2;
+    const u8 *read1,*read2;
+    u64 disjoint_reads;
     const GcWiiNativeOutputApi* completion;
     u32 page_size,page_count;
     DWORD thread;
@@ -56,6 +59,7 @@ typedef struct {
 #endif
 } Output;
 static Output* active;
+u8 dr_native_read_pages[1u<<17];
 static bool completion_owner(const Output* o,const WiiGx* g) {
     /* Foreign threads must neither publish nor poison owner-thread state. */
     return o && o==active && GetCurrentThreadId()==o->thread && o->gx==g &&
@@ -90,6 +94,19 @@ static bool offset_for(const Output* o,u32 at,u32 size,u32* offset) {
     if(local>=o->bank2_size || size>o->bank2_size-local)return false;
     *offset=o->ram_size+local;return true;
 }
+u8* dr_native_read_span(u8* primary,u32 physical,unsigned size) {
+    Output* o=active;
+    u32 offset;
+    if(!o || o->failed || o->materializing || GetCurrentThreadId()!=o->thread ||
+       !offset_for(o,physical,size,&offset))return primary;
+    const bool second=offset>=o->ram_size;
+    const u32 local=second?offset-o->ram_size:offset;
+    const u8* alias=second?o->read2:o->read1;
+    if(!alias || primary!=(second?o->bank2:o->ram)+local ||
+       gcn_resident_memory_owned_range(o->memory,offset,size))return primary;
+    ++o->disjoint_reads;
+    return (u8*)(alias+local);
+}
 static bool dedicated_bank(u8* ptr,u32 size,u32 page) {
     MEMORY_BASIC_INFORMATION info;
     return ptr && size && !((uintptr_t)ptr%page) && !(size%page) &&
@@ -110,6 +127,10 @@ static bool protect_range(Output* o,u32 first,u32 limit,bool enable) {
         if(!VirtualProtect(base,(size_t)(page-begin)*o->page_size,
                            arm?PAGE_NOACCESS:PAGE_READWRITE,&before))return false;
         memset(o->armed+begin,arm,page-begin);
+        if(o->page_size==4096 && (begin<split?o->read1:o->read2)) {
+            const u32 index=begin<split?begin:(0x10000000u>>12)+(begin-split);
+            memset(dr_native_read_pages+index,arm,page-begin);
+        }
     }
     return true;
 }
@@ -260,6 +281,10 @@ bool wii_gx_output_open(WiiGx* g) {
         o->bank2=g->cpu->mem2;o->bank2_size=g->cpu->mem2_size;
     }
     o->page_size=page;o->page_count=(o->ram_size+o->bank2_size)/page;o->thread=GetCurrentThreadId();
+#if WIILLR_RAM_ALIAS
+    o->read1=gcn_mem1_read_alias(o->ram);
+    o->read2=gcn_mem1_read_alias(o->bank2);
+#endif
     o->pages=calloc(o->page_count,1);o->armed=calloc(o->page_count,1);
     if(o->pages && o->armed) {
         const GcnResidentMemoryConfig c={o->ram_size+o->bank2_size,page,32,o->pages,o->page_count,materialize,release,o};
@@ -275,6 +300,10 @@ bool wii_gx_output_close(WiiGx* g) {
     if(GetCurrentThreadId()!=o->thread || !gcn_resident_memory_flush(o->memory) || !protect_range(o,0,o->page_count,false) ||
        !gcn_resident_memory_destroy(o->memory))return false;
     o->memory=NULL;RemoveVectoredExceptionHandler(o->handler);active=NULL;g->output=NULL;
+    memset(dr_native_read_pages,0,sizeof dr_native_read_pages);
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+    fprintf(stderr,"[native-output] disjoint_reads=%llu\n",(unsigned long long)o->disjoint_reads);
+#endif
     fprintf(stderr,"[native-output] faults=%llu resident_presents=%llu eager_bank_copies=%llu\n",
         (unsigned long long)o->faults,(unsigned long long)o->resident_presents,(unsigned long long)o->eager_copies);
 #if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
