@@ -99,11 +99,39 @@ typedef struct {
     u32* function_enter_pages;
     size_t function_invalid_entries;
     u8 function_vectors;
+#if defined(WIILLR_SECONDARY_DOL)
+    unsigned program;
+#endif
     u64 function_fp_deliveries,native_dispatches;
     u64 interrupts,interrupt_retries,misses[5],retired,issued,withdrawals,elapsed;
 #include "gc_wii/execution/owner.inc"
 } GcnNativeMachine;
 static GcnNativeMachine runtime;
+#if defined(WIILLR_SECONDARY_DOL)
+extern const DrNativeEntry secondary_dr_native_dol_entries[];
+extern const size_t secondary_dr_native_dol_count;
+extern const u32 secondary_dr_native_thread_load_rfi;
+extern const DrNativeCodeSection secondary_dr_native_dol_code[];
+extern const size_t secondary_dr_native_dol_code_count;
+typedef struct {
+    const DrNativeEntry* entries;
+    const size_t* count;
+    const DrNativeCodeSection* code;
+    const size_t* sections;
+    const u32* rfi;
+} WiiProgram;
+static const WiiProgram programs[]={
+    {dr_native_dol_entries,&dr_native_dol_count,dr_native_dol_code,
+     &dr_native_dol_code_count,&dr_native_thread_load_rfi},
+    {secondary_dr_native_dol_entries,&secondary_dr_native_dol_count,secondary_dr_native_dol_code,
+     &secondary_dr_native_dol_code_count,&secondary_dr_native_thread_load_rfi}
+};
+#define dr_native_dol_entries (programs[runtime.program].entries)
+#define dr_native_dol_count (*programs[runtime.program].count)
+#define dr_native_dol_code (programs[runtime.program].code)
+#define dr_native_dol_code_count (*programs[runtime.program].sections)
+#define dr_native_thread_load_rfi (*programs[runtime.program].rfi)
+#endif
 
 static u64 gcn_frame_now(void){return (u64)clock();}
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
@@ -193,11 +221,52 @@ static void function_service(DrNativeCpu*,u32);
 static const GcnTaskPoll task_poll={WIILLR_TASK_POLL_DATA};
 #endif
 
+#if defined(WIILLR_SECONDARY_DOL)
+/* A chain load replaces the address space. Never identify the executable
+ * by its entry PC alone. The SDK and startup addresses can be identical. */
+static void function_select_program(GcnNativeMachine* m) {
+    const WiiProgram* next=&programs[m->program^1u];
+    if(!*next->sections)return;
+    for(size_t i=0;i<*next->sections;++i) {
+        const DrNativeCodeSection* s=next->code+i;
+        if(!s->size || s->address<GC_RAM_BASE ||
+           (u64)s->address+s->size>GC_RAM_BASE+m->cpu->ram_size ||
+           !function_code_matches(m,s->address-GC_RAM_BASE,s->size,s->digest))return;
+    }
+    for(size_t i=0;i<*next->count;++i) {
+        const DrNativeEntry* e=next->entries+i;
+        if(!e->size || (e->address&3u) || e->address<GC_RAM_BASE ||
+           (u64)e->address+e->size>GC_RAM_BASE+m->cpu->ram_size)return;
+    }
+#if defined(WIILLR_RSO_CATALOG)
+    for(size_t i=0;i<RSO_COUNT;++i) {
+        if(m->rso[i].base)rso_withdraw(m,i,false);
+        m->rso[i].repair=0;
+        *dr_native_rel_codes[i]->bias=0;
+    }
+#endif
+    memset(m->function_entries,0,m->cpu->ram_size/4u*sizeof(*m->function_entries));
+    memset(m->function_points,0,m->cpu->ram_size/128u*sizeof(u32));
+    m->function_vectors=0;
+    m->program^=1u;
+    for(size_t i=0;i<dr_native_dol_code_count;++i)
+        gcn_native_code_watch(dr_native_dol_code[i].address,dr_native_dol_code[i].size);
+    for(size_t i=0;i<dr_native_dol_count;++i)
+        function_points_mark(m,dr_native_dol_entries[i].continuations,0,true);
+#if WIILLR_DEVELOPMENT
+    fprintf(stderr,"native program %u selected\n",m->program);
+#endif
+}
+#endif
+
 static void function_refresh_entries(GcnNativeMachine* m) {
     if(!m->function_code_dirty)return;
     m->function_code_dirty=false;
     const u32 pages=m->function_cpu.enter_page_count;
     memset(m->function_enter_pages,0,((pages+31u)>>5)*sizeof(u32));
+#if defined(WIILLR_SECONDARY_DOL)
+    function_select_program(m);
+#endif
     function_refresh_dol(m);
     /* A direct call can bypass the linked table. Mark those entry
      * pages too, including a body that crosses a transformed page. */

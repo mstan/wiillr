@@ -132,10 +132,30 @@ def dol_text_pages(path,code_ranges=()):
             page=bytes(loaded[address&0x3fffffff]);name=f'{address:08x}_{zlib.crc32(page):08x}.bin'
             pages[name]=(page,hashlib.sha256(page).hexdigest())
     return pages,dict(path=str(path),sha256=sha(path),entry=entry,text_sections=text,code_ranges=list(code_ranges),pages=len(pages))
+def loader_pages(path):
+    """Static code at SDK load addresses. The runtime checks every page
+    against live bytes, including any initialized data sharing that page."""
+    data=path.read_bytes()
+    if len(data)<32:raise ValueError('Short apploader')
+    entry,body,trailer=struct.unpack_from('>III',data,16)
+    if (len(data)!=32+body+trailer or not 0x81200000<=entry<0x81200000+body or
+            entry&3 or body>0x130000 or trailer>0x4d0000):
+        raise ValueError('Invalid SDK apploader layout')
+    pages={}
+    # The second stage also executes with address translation off.
+    for base,part in ((0x81200000,data[32:32+body]),(0x81330000,data[32+body:]),
+                      (0x01330000,data[32+body:])):
+        for off in range(0,len(part),4096):
+            page=part[off:off+4096].ljust(4096,b'\0')
+            name=f'{base+off:08x}_{zlib.crc32(page):08x}.bin'
+            pages[name]=(page,hashlib.sha256(page).hexdigest())
+    return pages
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--capture',type=Path,action='append',default=[],
                    help='Verified original execution; repeat to retain earlier loader variants')
+    p.add_argument('--apploader',type=Path,help='Original SDK loader including reboot stage')
     p.add_argument('--dol',type=Path,action='append',default=[],help='Original DOL: union every initialized text page with captured variants')
     p.add_argument('--dol-code-range',nargs=2,type=lambda value:int(value,0),action='append',default=[],metavar=('START','END'),help='Explicit page-aligned executable range inside each original initialized DOL')
     p.add_argument('--program-code-range',nargs=3,action='append',default=[],metavar=('DOL','START','END'),help='A declared initialized code range belonging to one original program')
@@ -189,6 +209,12 @@ def main():
         add_capture_pages(pages,blobs,journal,False)
         journals.append(journal.rstrip()+'\n')
         captures.append(record)
+    if args.apploader:
+        loader_hash=sha(args.apploader)
+        for name,value in loader_pages(args.apploader).items():
+            if name in pages and pages[name]!=value:raise ValueError('Conflicting loader code page')
+            pages[name]=value
+            journals.append(json.dumps(dict(event='static_loader_page',pc=int(name[:8],16),source_sha256=loader_hash))+'\n')
     for source in args.dol:
         ranges=[(int(start,0),int(end,0)) for path,start,end in args.program_code_range if Path(path).resolve()==source.resolve()]
         original,record=dol_text_pages(source.resolve(strict=True),[*args.dol_code_range,*ranges]);dols.append(record)

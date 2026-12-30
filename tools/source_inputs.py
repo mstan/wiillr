@@ -82,6 +82,15 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
                     not re.fullmatch('[0-9a-f]{64}',disc.get('dol_sha256','')) or
                     title!='00010000'+disc['id'][:4].encode('ascii').hex() or row['program']):
                 raise ValueError('Invalid original Wii disc identity')
+            if 'secondary_dol' in disc:
+                secondary=disc['secondary_dol']
+                if (not isinstance(secondary,dict) or not isinstance(secondary.get('path'),str) or
+                        not re.fullmatch(r'sys/(?:[\w.-]+/)*[\w.-]+\.dol',secondary['path'],re.I) or
+                        any(part in ('.','..') for part in secondary['path'].split('/')) or
+                        secondary['path'].lower()=='sys/main.dol' or
+                        not isinstance(secondary.get('sha256'),str) or
+                        not re.fullmatch('[0-9a-f]{64}',secondary['sha256'])):
+                    raise ValueError('Invalid secondary Wii disc executable identity')
             row['disc']={**disc,'ios':int(description['package']['Ios']),'group_id':int(description['package']['Gid'])}
         if row['program'] and (not re.fullmatch('[0-9a-f]{40}',row['program'].get('sha1','')) or
                                not isinstance(row['program'].get('content_index'),int)):
@@ -113,6 +122,21 @@ def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,director
                 int(report['ios'],16)!=0x100000000+expected['ios'] or report['group_id']!=expected['group_id'] or
                 report['executables'][0]['sha1']!=program['boot_sha1'] or digest(boot)!=expected['dol_sha256']):
             raise ValueError('Select the supported original Wii disc and revision')
+        if 'secondary_dol' in expected:
+            secondary=expected['secondary_dol']
+            matches=[item for item in report['executables'][1:] if item['path']==secondary['path']]
+            if len(matches)!=1:raise ValueError('Expected one secondary executable '+secondary['path'])
+            path=dest/secondary['path']
+            data=path.read_bytes()
+            if (len(data)!=matches[0]['size'] or hashlib.sha1(data).hexdigest()!=matches[0]['sha1'] or
+                    hashlib.sha256(data).hexdigest()!=secondary['sha256']):
+                raise ValueError('Wrong secondary executable '+secondary['path'])
+            path.replace(directory/'secondary-0.dol')
+            loader=dest/'apploader.img'
+            if (loader.stat().st_size!=report['apploader']['size'] or
+                    hashlib.sha1(loader.read_bytes()).hexdigest()!=report['apploader']['sha1']):
+                raise ValueError('Wrong disc loader input')
+            loader.replace(directory/'apploader.img')
         for i,item in enumerate(modules):
             path=dest/f'module-{i}.bin'
             if digest(path)!=item['sha256']:raise ValueError('Wrong original module '+item['path'])
@@ -235,6 +259,8 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
             boot.write_bytes(original_bytes)
             original={'kind':'nand','title_id':metadata['title_id'],'tmd_sha256':digest(tmd),'boot_sha256':digest(boot)}
         originals.append(original);boots.extend(['--dol',str(boot)])
+        if disc and 'secondary_dol' in program['disc']:
+            boots.extend(['--dol',str(destination/'secondary-0.dol'),'--apploader',str(destination/'apploader.img')])
         for start,end in program['code_ranges']:
             boots.extend(['--program-code-range',str(boot),str(start),str(end)])
     catalog=destination/'catalog'
@@ -243,6 +269,9 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
     files={str(p.relative_to(destination)).replace('\\','/'):digest(p)
            for p in catalog.rglob('*') if p.is_file() and 'temp' not in p.relative_to(catalog).parts}
     if disc:
+        if 'secondary_dol' in programs[0]['disc']:
+            files['apploader.img']=digest(destination/'apploader.img')
+            files['secondary-0.dol']=programs[0]['disc']['secondary_dol']['sha256']
         for i,item in enumerate(disc_modules(programs[0]['disc'])):
             files[f'module-{i}.bin']=item['sha256']
     for name,url in DONORS.items():
