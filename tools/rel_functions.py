@@ -146,17 +146,35 @@ def main(product, source, tool, output, dol_symbols, compression, build):
                     pointers[target].add(value)
                 elif kind in (4,5,6,10):
                     starts[target].add(value)
+        # A compare tree can jump forward to a case immediately after a
+        # different case's blr. Defer that weak entry hint until its target:
+        # a conditional branch reaching it or beyond still needs the same body.
+        # Calls, prologues, relocations and callback evidence remain independent.
+        forward_tails = set()
+        branch_end = 0
         for pc in range(0, size, 4):
+            if pc in forward_tails and pc > branch_end:
+                starts[h[0]].add(pc)
             word = unpack(data, text+pc)
+            # Relative bc without link, positive BD, BO actually conditional.
+            if word & 0xfc008003 == 0x40000000 and word & 0x02800000 != 0x02800000:
+                end = pc + (word & 0x7ffc)
+                if end < size:
+                    branch_end = max(branch_end, end)
             if word & 0xfc000002 == 0x48000000:
                 # Include tail-call destinations of callback thunks. A
                 # relocated branch initially has a zero displacement.
                 disp = ((word & 0x03fffffc) ^ 0x02000000) - 0x02000000
                 dst = pc + disp
                 if disp and 0 <= dst < size:
-                    if word & 1 or (dst and unpack(data, text+dst-4) in (0x4e800020, 0x48000000)) or (
-                            unpack(data, text+dst) >> 16 == 0x9421):
+                    prev = unpack(data, text+dst-4) if dst else 0
+                    if word & 1 or prev == 0x48000000 or unpack(data, text+dst) >> 16 == 0x9421:
                         starts[h[0]].add(dst)
+                    elif prev == 0x4e800020:
+                        if disp > 0:
+                            forward_tails.add(dst)
+                        else:
+                            starts[h[0]].add(dst)
             if pc and unpack(data, text+pc-4) == 0x4e800020 and word >> 16 == 0x9421:
                 starts[h[0]].add(pc)
     declarations, refs, entries, includes = [], [], [], []
