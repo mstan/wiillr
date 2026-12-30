@@ -160,6 +160,18 @@ def main(product, source, tool, output, dol_symbols, compression, build):
             if pc < 4 or pc >= size:
                 continue
             prev = unpack(data, text+pc-4)
+            # Address-taken leaf functions may follow up to three words
+            # of zero padding to the next 16-byte boundary. Require the
+            # preceding routine to terminate before accepting that gap.
+            if not prev and not (text+pc) % 16:
+                for back in (8, 12, 16):
+                    if pc < back:
+                        break
+                    end = unpack(data, text+pc-back)
+                    if end:
+                        if end in (0x4e800020, 0x4e800420) or end & 0xfc000003 == 0x48000000:
+                            starts[ident].add(pc)
+                        break
             first = unpack(data, text+pc)
             # A forward skip over another case is part of the same
             # switch. Only an external or backward tail thunk counts.
