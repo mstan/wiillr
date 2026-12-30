@@ -343,7 +343,9 @@ def main(argv: list[str] | None = None) -> int:
             name,value=definition.split('=',1)
             if name in PROVIDERS.values():os.environ[name]=value
         from source_inputs import prepare
-        args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs,args.common_key)
+        definitions=dict(item.split("=",1) for item in args.cmake_definition)
+        args.inputs_dir=prepare(product,args.source,args.system_backup,build,args.jobs,args.common_key,
+                                development=definitions.get("WIILLR_DEVELOPMENT","OFF"))
     inputs = input_bundle(args.inputs_dir, build, args.inputs_sha256)
     identity = verify_inputs(inputs, game, product.get("catalog"),
                              pipeline_target(product) if "pipeline_manifest" in product else None)

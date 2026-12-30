@@ -120,7 +120,7 @@ def read_disc(reader:Path,source:Path,common_key:Path|None,program:dict,director
         return boot.read_bytes(),dict(kind='disc',title_id=program['title_id'],boot_sha256=expected['dol_sha256'],
                                       apploader=report['apploader'],game_partition=report['game_partition'])
 
-def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,common_key:Path|None=None)->Path:
+def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,common_key:Path|None=None,*,development:str="OFF")->Path:
     source=source.resolve(strict=True);directory=directory.resolve();directory.mkdir(parents=True,exist_ok=True)
     programs=original_programs(product,directory)
     disc='disc' in programs[0]
@@ -189,6 +189,7 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
     definitions=[name+'='+os.environ[name] for name in PROVIDERS.values() if os.environ.get(name)]
     definitions+=['WIILLR_DSP_DONOR_SOURCE='+str(destination/'deps/recompcore'),
                   'WIILLR_DSP_HOST_SOURCE='+str(destination/'deps/bluewake')]
+    definitions.append("WIILLR_DEVELOPMENT="+development)
     providers=resolve(ROOT,None,False,definitions)
     run(['cmake','-S',str(ROOT),'-B',str(tools),'-G','Ninja','-C',str(ROOT/'cmake/ReleaseBuild.cmake'),
          '-DWIILLR_RELEASE_PRODUCT=wiillr','-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',
