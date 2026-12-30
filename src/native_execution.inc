@@ -193,6 +193,44 @@ static void function_service(DrNativeCpu*,u32);
 static const GcnTaskPoll task_poll={WIILLR_TASK_POLL_DATA};
 #endif
 
+#if defined(WIILLR_SCANOUT_PAIR)
+#include "wiillr/gx_output.h"
+/* Some startup allocators publish two independent XFB pointers just
+ * before advancing MEM1 arena low. Keep unrelated FIFO/heap writes off
+ * both protected pages, even when one image ends midway through a page. */
+static const struct {
+    u32 owner; u64 owner_hash;
+    u32 setter; u64 setter_hash;
+    u32 link, pair, arena_lo, arena_hi;
+} scanout={WIILLR_SCANOUT_PAIR};
+
+static bool scanout_matches(GcnNativeMachine* m,u32 pc,u64 hash) {
+    const DrNativeEntry* e=function_containing(dr_native_dol_entries,dr_native_dol_count,pc);
+    return e && e->address==pc && e->digest==hash && pc-GC_RAM_BASE<m->cpu->ram_size &&
+        m->function_entries[(pc-GC_RAM_BASE)>>2]==e->run;
+}
+static void scanout_allocate(GcnNativeMachine* m,DrNativeCpu* n) {
+    if(!scanout_matches(m,scanout.owner,scanout.owner_hash))return;
+    const u32 page=wii_gx_output_allocation_alignment(m->machine->gx_user);
+    if(page<=32 || (page&(page-1)))return;
+    const u32 offset=scanout.pair-GC_RAM_BASE;
+    const u8* data=function_ram(m,offset-4,12);
+    const u8* low=function_ram(m,scanout.arena_lo-GC_RAM_BASE,4);
+    const u8* high=function_ram(m,scanout.arena_hi-GC_RAM_BASE,4);
+    if(!data || !low || !high)return;
+    const u32 bytes=dr_native_read_be(data,4),a=dr_native_read_be(data+4,4);
+    const u32 b=dr_native_read_be(data+8,4),lo=dr_native_read_be(low,4),hi=dr_native_read_be(high,4);
+    if(!bytes || ((bytes|a)&31) || lo<GC_RAM_BASE || lo>a || hi-GC_RAM_BASE>m->cpu->ram_size ||
+       (u64)a+bytes!=b || (u64)b+bytes!=n->gpr[3])return;
+    const u64 mask=page-1,first=((u64)a+mask)&~mask,pitch=((u64)bytes+mask)&~mask;
+    const u64 end=first+2*pitch;
+    if(end>hi || end==n->gpr[3])return;
+    const u32 x=(u32)first,y=(u32)(first+pitch);
+    const u8 pair[8]={(u8)(x>>24),(u8)(x>>16),(u8)(x>>8),(u8)x,
+                      (u8)(y>>24),(u8)(y>>16),(u8)(y>>8),(u8)y};
+    if(host_write_ram(m,offset,pair,sizeof pair))n->gpr[3]=(u32)end;
+}
+#endif
 static void function_refresh_entries(GcnNativeMachine* m) {
     if(!m->function_code_dirty)return;
     m->function_code_dirty=false;
@@ -217,6 +255,12 @@ static void function_refresh_entries(GcnNativeMachine* m) {
 #endif
     m->function_cpu.enter_pages=m->function_enter_pages;
     m->function_cpu.enter=m->function_invalid_entries ? function_enter : NULL;
+#if defined(WIILLR_SCANOUT_PAIR)
+    if(scanout_matches(m,scanout.setter,scanout.setter_hash)) {
+        function_enter_page(m,scanout.setter);
+        m->function_cpu.enter=function_enter;
+    }
+#endif
 #if defined(WIILLR_RSO_CATALOG)
     rso_refresh(m);
 #ifdef WIILLR_REL_UNLINK_ENTRY
@@ -260,6 +304,10 @@ static void function_enter(DrNativeCpu* native,u32 pc) {
        !m->function_entries[offset>>2])function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
 #if WIILLR_DEVELOPMENT
     probe_entry(m,native,pc);
+#endif
+#if defined(WIILLR_SCANOUT_PAIR)
+    if(pc==scanout.setter && native->lr==scanout.link && !native->continue_pc &&
+       scanout_matches(m,pc,scanout.setter_hash))scanout_allocate(m,native);
 #endif
 #if defined(WIILLR_REL_UNLINK_ENTRY)
     /* The epilog has returned. Retire the binding before the SDK mutates

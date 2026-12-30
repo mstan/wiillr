@@ -121,6 +121,11 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(wii_dol_functions PUBLIC Threads::Threads)
+if(WIILLR_DISC_SCANOUT_PAIR)
+  list(JOIN WIILLR_DISC_SCANOUT_PAIR "," _scanout_pair)
+  set_property(SOURCE src/native.c APPEND PROPERTY COMPILE_DEFINITIONS
+    "WIILLR_SCANOUT_PAIR=${_scanout_pair}")
+endif()
 if(WIILLR_DISC_JUT_PROFILE)
   set_property(SOURCE src/native.c APPEND PROPERTY COMPILE_DEFINITIONS
     "WIILLR_JUT_PROFILE=\"${WIILLR_DISC_JUT_PROFILE}\"")
