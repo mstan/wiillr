@@ -27,6 +27,8 @@ bool wii_gx_output_heap_request(WiiGx*,u32 heap,u32* size,u32* alignment);
 u32 wii_gx_output_jkr_request(WiiGx*,u32 heap,bool solid,u32* size,u32* alignment);
 int wii_gx_output_own(void*,const GcnllrNativeGxCopy*);
 int wii_gx_output_epoch(void*,u32,u32,u64*);
+const u8* wii_gx_output_reader(WiiGx*,unsigned);
+int wii_gx_output_observe(void*,u32,u32);
 int wii_gx_output_pending(void*,u32,u32);
 int wii_gx_output_prepare(void*,u32,u32);
 int wii_gx_output_present(WiiGx*,u32,u32,u32,u32);

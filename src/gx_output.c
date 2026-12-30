@@ -354,6 +354,23 @@ int wii_gx_output_own(void* user,const GcnllrNativeGxCopy* c) {
        o->failed || !protect_rows(o,&rows,true))return 0;
     logical_write(g,c);return 1;
 }
+/* Renderer source reads always use the same coherent view, including
+ * cached array pointers. Only the machine owner examines exact coverage.
+ * CPU stores, write_copy and scanout retain the guarded primary mapping. */
+const u8* wii_gx_output_reader(WiiGx* g,unsigned bank) {
+    const Output* o=g->output;
+    return o?(bank?o->read2:o->read1):NULL;
+}
+int wii_gx_output_observe(void* user,u32 address,u32 size) {
+    WiiGx* g=user;Output* o=g->output;
+    const u32 at=address&0x1fffffffu;
+    if(!wii_gx_output_reader(g,at>=0x10000000u))
+        return wii_gx_output_prepare(user,address,size);
+    u32 offset;
+    if(o->failed || GetCurrentThreadId()!=o->thread || !offset_for(o,at,size,&offset))return 0;
+    if(!size || !gcn_resident_memory_owned_range(o->memory,offset,size))return 1;
+    return gcn_resident_memory_prepare_read(o->memory,offset,size) && !o->failed;
+}
 int wii_gx_output_pending(void* user,u32 address,u32 size) {
     WiiGx* g=user;Output* o=g->output;const u32 at=address&0x1fffffff;
     u32 offset;
@@ -391,6 +408,8 @@ bool wii_gx_output_bind_completion(WiiGx* g,const GcWiiNativeOutputApi* api){(vo
 int wii_gx_output_complete(WiiGx* g,const GcWiiNativeFrameApi* frame){return g?physical_complete(frame):0;}
 int wii_gx_output_own(void* g,const GcnllrNativeGxCopy* c){(void)g;(void)c;return 0;}
 int wii_gx_output_epoch(void* g,u32 a,u32 n,u64* e){(void)g;(void)a;(void)n;(void)e;return 0;}
+const u8* wii_gx_output_reader(WiiGx* g,unsigned bank){(void)g;(void)bank;return NULL;}
+int wii_gx_output_observe(void* g,u32 a,u32 n){return wii_gx_output_prepare(g,a,n);}
 int wii_gx_output_pending(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 0;}
 int wii_gx_output_prepare(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 1;}
 int wii_gx_output_present(WiiGx* g,u32 a,u32 w,u32 h,u32 s){(void)g;(void)a;(void)w;(void)h;(void)s;return 0;}

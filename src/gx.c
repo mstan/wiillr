@@ -321,12 +321,25 @@ static int resolve(void* user,u32 address,u32 size,GcnllrNativeGxMemory* range) 
     if(!data || available<size || gcn_mem_resolve(g->cpu,address,&original_available)!=data)return 0;
     *range=(GcnllrNativeGxMemory){data,physical,available};return 1;
 }
+static int resolve_source(void* user,u32 address,u32 size,GcnllrNativeGxMemory* range) {
+    if(!resolve(user,address,size,range))return 0;
+    const u32 at=range->physical_address;
+    const u8* reader=wii_gx_output_reader(user,at>=0x10000000u);
+    if(reader)range->bytes=(u8*)(reader+(at&0x0fffffffu));
+    return 1;
+}
 static int locate(void* user,const void* pointer,u32 size,u32* physical) {
     WiiGx* g=user;const uintptr_t p=(uintptr_t)pointer;
     const uintptr_t starts[]={(uintptr_t)g->cpu->ram,(uintptr_t)g->cpu->mem2};
     const u32 sizes[]={g->cpu->ram_size,g->cpu->mem2_size},bases[]={0,0x10000000u};
     for(unsigned n=0;n<2;n++)if(p>=starts[n] && p-starts[n]<sizes[n] && size<=sizes[n]-(p-starts[n])) {
         *physical=bases[n]+(u32)(p-starts[n]);return 1;
+    }
+    for(unsigned n=0;n<2;n++) {
+        const uintptr_t start=(uintptr_t)wii_gx_output_reader(g,n);
+        if(start && p>=start && p-start<sizes[n] && size<=sizes[n]-(p-start)) {
+            *physical=bases[n]+(u32)(p-start);return 1;
+        }
     }
     return 0;
 }
@@ -398,7 +411,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
         .resolve_memory=resolve,.locate_memory=locate};
 #if WIILLR_NATIVE_OUTPUT
     if(wii_gx_output_open(g)) {
-        config.own_copy=wii_gx_output_own;config.pending_read=wii_gx_output_pending;config.prepare_read=wii_gx_output_prepare;
+        config.own_copy=wii_gx_output_own;config.pending_read=wii_gx_output_pending;config.prepare_read=wii_gx_output_observe;
+        config.resolve_memory=resolve_source;
         if(g->api->capabilities&GCNLLR_NATIVE_GX_SERIAL_RAM_WRITES)
             config.memory_epoch=wii_gx_output_epoch;
     } else fprintf(stderr,"Native output ownership unavailable; retaining eager copy floor\n");
