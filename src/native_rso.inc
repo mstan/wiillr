@@ -122,6 +122,11 @@ static bool rso_publish(GcnNativeMachine* m,size_t i,u32 base) {
  * live object may be repaired at the same mapping, never after unlink. */
 static DrNativeFunction rso_start(GcnNativeMachine* m,u32 pc) {
     if(m->function_code_dirty || (pc&3) || pc-GC_RAM_BASE>=m->cpu->ram_size)return NULL;
+    /* The continuation map is published and withdrawn with its owning code.
+     * A new module cannot overlap it. Avoid reading unrelated RAM as headers
+     * on every return into a live body. */
+    const u32 offset=pc-GC_RAM_BASE;
+    if(m->function_points && (m->function_points[offset>>7]&(1u<<((offset>>2)&31u))))return NULL;
     for(size_t i=0;i<dr_native_rel_code_count;++i) {
         const WiiRso* r=rso_catalog+i;
         if(m->rso[i].repair && pc==m->rso[i].repair+r->text+r->epilog)

@@ -874,20 +874,19 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
     const GcnNativeInterruptFrame* interrupt=m->function_interrupt;
     const u32 site=native->checked_pc;
     u32 pc=site;
-#if defined(WIILLR_RSO_CATALOG)
-    const DrNativeFunction start_module=rso_start(m,pc);
-    if(start_module) {
+    if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+    u32 start=0;
+    DrNativeFunction run=function_native_at(m,pc,&start);
+    /* Discovery can bind a prolog during lookup. Dispatch the new entry
+     * directly. A continuation still needs the caller and unwind checks. */
+    if(run && !start) {
         ++m->native_dispatches;
-        start_module(native,memory);
+        run(native,memory);
         return;
     }
-#endif
     ++m->checked_targets;
     ++native->depth;
     for(;;) {
-        if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
-        u32 start=0;
-        const DrNativeFunction run=function_native_at(m,pc,&start);
         if(run) {
             native->continue_pc=start;
             ++m->native_dispatches;
@@ -920,6 +919,8 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
         if(link && caller_sp>entry_sp && sp==caller_sp &&
            function_ram(m,caller_sp-GC_RAM_BASE,4) && pc==(native->lr&~3u))
             function_restart(native,site,pc);
+        if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+        run=function_native_at(m,pc,&start);
     }
     --native->depth;
 }
