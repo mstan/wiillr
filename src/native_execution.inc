@@ -267,7 +267,7 @@ static void function_enter(DrNativeCpu* native,u32 pc) {
      * unlink routine before it reaches the normal return notification. */
     if(!native->continue_pc && pc==WIILLR_REL_UNLINK_ENTRY)
         rel_transition(native,pc,native->gpr[3],false);
-#elif defined(WIILLR_RSO_CATALOG)
+#elif defined(WIILLR_RSO_CATALOG) && !defined(WIILLR_REL_V3)
     if(!native->continue_pc)rso_check_exit(m,native,pc);
 #endif
 #if defined(WIILLR_JUT_PROFILE)
