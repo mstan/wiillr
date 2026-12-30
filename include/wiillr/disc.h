@@ -25,6 +25,8 @@ WiiDisc* wii_disc_open(const char* image,const char* common_key,char* error,size
 void wii_disc_close(WiiDisc*);
 /* Decrypted game-partition user data (0x7C00 bytes per cluster). */
 bool wii_disc_read(WiiDisc*,uint64_t offset,void* output,size_t size);
+/* Match the same logical disc metadata used by the title importer. */
+bool wii_disc_matches_identity(const WiiDisc*,const char* id,uint8_t number,uint8_t revision);
 uint32_t wii_disc_ios(const WiiDisc*);
 uint64_t wii_disc_partition(const WiiDisc*);
 /* Logical disc size: the original disc, whatever the container. */
