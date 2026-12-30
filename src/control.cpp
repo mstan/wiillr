@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <diagnostics_server.h>
+#include <gcnllr/hitch_ring.h>
 #if WIILLR_PANEL
 #include <recomp_diagnostics/review_server.h>
 #endif
@@ -243,7 +244,12 @@ struct WiiControl {
     } catch(const std::runtime_error&) {
       out << "null";
     }
-    out << ",\"gpr\":[";
+    uint64_t duration[GCN_HITCH_CAUSE_COUNT], spans[GCN_HITCH_CAUSE_COUNT];
+    const auto causes=gcn_hitch_span_totals(duration,spans,GCN_HITCH_CAUSE_COUNT);
+    out << ",\"gx_spans\":{";
+    for(uint32_t i=0;i<causes;++i)
+        out << (i?",":"") << "\"" << gcn_hitch_cause_name(i) << "\":[" << duration[i] << "," << spans[i] << "]";
+    out << "},\"gpr\":[";
     for(unsigned i=0;i<32;++i)out << (i?",":"") << cpu->gpr[i];
     out << "],\"fpr_bits\":[";
     for(unsigned i=0;i<32;++i)out << (i?",":"") << std::bit_cast<u64>(cpu->fpr[i]);

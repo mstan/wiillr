@@ -184,6 +184,7 @@ add_library(wii_peripherals STATIC src/peripherals.cpp)
 target_include_directories(wii_peripherals PUBLIC include ${WIILLR_CORE_SOURCE_DIR}/include ${WIILLR_CORE_SOURCE_DIR}/dsp_lle/include)
 target_link_libraries(wii_peripherals PUBLIC gcn_runtime_core)
 add_library(wii_boot STATIC src/boot.c src/dol.c src/machine.c src/dsp.c src/ios.c src/keyboard.c src/ave.c src/gx.c src/gx_output.c src/gx_session.c
+  ${WIILLR_CORE_SOURCE_DIR}/src/hitch_ring.cpp
   ${WIILLR_CORE_SOURCE_DIR}/src/resident_memory.c
   ${_wiillr_control_source} src/pacing.cpp src/review_hook.cpp
   src/audio_host.cpp

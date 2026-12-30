@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/gx.h"
 #include "gcnllr/native_display.h"
+#include "gcnllr/hitch_ring.h"
 #include "debug/cost_ring.h"
 #include "wiillr/pointer.h"
 #include "wiillr/remote_input.h"
@@ -402,6 +403,10 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
             config.memory_epoch=wii_gx_output_epoch;
     } else fprintf(stderr,"Native output ownership unavailable; retaining eager copy floor\n");
 #endif
+    gcn_hitch_reset();
+    typedef void (*SetHitchSink)(GcnHitchEmit,GcnHitchCount);
+    SetHitchSink sink=(SetHitchSink)wii_gx_extension(g,"gcnllr_native_gx_set_hitch_sink");
+    if(sink)sink(gcn_hitch_record,gcn_hitch_count);
     if(!g->api->start(&config)) {wii_gx_stop(g);return false;}
 #ifdef _WIN32
     GcWiiNativeVideoGetApi video_get=g->library?(GcWiiNativeVideoGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_video_get_api"):NULL;
@@ -451,6 +456,8 @@ bool wii_gx_tick(WiiGx* g) {
 #endif
     if(g->api->service && !g->api->service())return false;
     if(g->machine->fields!=g->scanouts) {
+        // The renderer supplies present IDs. VI fields can repeat a frame.
+        gcn_hitch_context(g->machine->fields,0);
 #if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
         if(players.owner==g && players.scale) {
             const float scale=players.scale(g->cpu);
@@ -587,6 +594,9 @@ void wii_gx_stop(WiiGx* g) {
     }
     if(g->api)g->api->stop();g->api=NULL;
     if(g->library) {
+        typedef void (*SetHitchSink)(GcnHitchEmit,GcnHitchCount);
+        SetHitchSink sink=(SetHitchSink)wii_gx_extension(g,"gcnllr_native_gx_set_hitch_sink");
+        if(sink)sink(NULL,NULL);
 #ifdef _WIN32
         FreeLibrary((HMODULE)g->library);
 #else
