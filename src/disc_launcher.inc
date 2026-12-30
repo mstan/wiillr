@@ -263,8 +263,12 @@ WiiDisc* wii_launcher_read_disc(const char* path,uint8_t** data,size_t* size,cha
      * records the disc revision. Still verify the partition ID and DOL below. */
     if(!wii_disc_matches_identity(disc,WII_DISC_ID,WII_DISC_NUMBER,WII_DISC_REVISION))goto invalid;
     stage="partition header";
-    if(!wii_disc_boot_header(disc,boot,sizeof boot) || memcmp(boot,WII_DISC_ID,4) ||
-       (memcmp(boot+4,WII_DISC_ID+4,2) && ((unsigned)boot[4]<<8|boot[5])!=WII_DISC_GID) ||
+    /* Channel-bearing discs can use the ticket title code inside the
+     * partition while retaining the outer disc's two-byte maker code. */
+    if(!wii_disc_boot_header(disc,boot,sizeof boot) ||
+       (memcmp(boot,WII_DISC_ID,4) &&
+        ((WII_DISC_TITLE>>32)!=0x10004 || disc_word(boot)!=(uint32_t)WII_DISC_TITLE)) ||
+       memcmp(boot+4,WII_DISC_ID+4,2) ||
        wii_disc_title(disc)!=WII_DISC_TITLE || wii_disc_group(disc)!=WII_DISC_GID ||
        wii_disc_ios(disc)!=WIILLR_GAME_PACKAGE_IOS)
         goto invalid;
