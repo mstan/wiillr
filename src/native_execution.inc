@@ -308,7 +308,7 @@ static void function_dirty(GcnNativeMachine* m) {
 #if defined(WIILLR_RSO_CATALOG)
 static void function_module_write(u32 offset,u32 size) {
     GcnNativeMachine* m=&runtime;
-    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,true))
+    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,RSO_WRITE))
         function_dirty(m);
 }
 #endif
@@ -320,7 +320,7 @@ static void function_invalidate(u32 address,u32 size) {
     if(offset<0xd00u)m->function_vectors=0;
     if(offset>=GC_MAIN_RAM_SIZE)return;
 #if defined(WIILLR_RSO_CATALOG)
-    function_module_write(offset,size);
+    if(rso_written(m,offset,size,RSO_INVALIDATE))function_dirty(m);
 #endif
     if(m->function_code_dirty)return;
     for(size_t i=0;i<dr_native_dol_code_count;++i) {
@@ -519,7 +519,7 @@ static bool function_admit(DrNativeCpu* native,u32 ea,unsigned bytes,bool writin
             if((gcn_native_store_pages[offset>>12] |
                 gcn_native_store_pages[(offset+bytes-1u)>>12])&GCN_NATIVE_STORE_OBSERVED) {
 #if defined(WIILLR_RSO_CATALOG)
-                if(rso_written(m,offset,bytes,false))return false;
+                if(rso_written(m,offset,bytes,RSO_PROBE))return false;
 #endif
                 for(size_t i=0;i<dr_native_dol_code_count;++i) {
                     const DrNativeCodeSection* section=dr_native_dol_code+i;
