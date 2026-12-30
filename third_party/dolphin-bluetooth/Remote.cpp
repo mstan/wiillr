@@ -4,6 +4,18 @@
 #include <cmath>
 #include <cstdlib>
 namespace WiimoteCommon {
+#if WIILLR_MOTION_PLUS
+// Bound setup diagnostics to control transfers. No report payloads.
+static void TraceSetup(u8 report,u8 slave,u16 address,u16 count,u8 result) {
+  static const bool enabled=std::getenv("WIILLR_REMOTE_SETUP_TRACE")!=nullptr;
+  static thread_local unsigned remaining=160;
+  if(enabled && remaining) {
+    --remaining;
+    std::fprintf(stderr,"[remote-setup] report=%02x device=%02x at=%04x size=%u result=%u\n",
+        unsigned(report),unsigned(slave),unsigned(address),unsigned(count),unsigned(result));
+  }
+}
+#endif
 NativeRemote::NativeRemote() {
   const u16 lx=0x7f,ly=0x5d,hx=0x380,hy=0x2a2;
   std::array<u8,11> calibration{u8(lx),u8(ly),u8(((ly&0x300)>>2)|((lx&0x300)>>4)|((ly&0x300)>>6)|(hx>>8)),
@@ -87,6 +99,9 @@ void NativeRemote::Status() {
   attached=!attachment_delay && (attached || motion[0xfc]==0xa4);
   if(!extension_attached && motion[0xfc]==0xa4)attached=false;
 #endif
+#if WIILLR_MOTION_PLUS
+  TraceSetup(0x20,motion[0xfc]>>1,mode,attachment_delay,attached);
+#endif
   const u8 reply[]={0x20,u8(state.buttons.hex),u8(state.buttons.hex>>8),
     u8((leds<<4)|(attached?2:0)|(speaker?4:0)|(ir?8:0)),0,0,0x69};
   Emit(reply,sizeof reply);
@@ -152,6 +167,10 @@ u8 NativeRemote::Write(u8 space,u8 slave,u16 address,const u8* data,u16 size) {
       attachment_delay=3;
     } else if(slave==0x52 && address==0xf0 && size && data[0]==0x55) {
       ResetMotion();attachment_delay=3;
+    } else if(slave==0x52 && address==0xfb && size==1 && data[0]==0) {
+      // The SDK finishes extension setup here after the attach event.
+      // Acknowledge the control write without changing the accessory ID.
+      return 0;
     } else if(address<0xfa && u32(address)+size<=0xfa) {
       std::copy_n(data,size,motion.data()+address);
     } else return 7;
@@ -229,6 +248,9 @@ bool NativeRemote::ReadReply() {
   const u16 count=std::min<u16>(16,read_size);
   // EEPROM validates the entire outstanding range, as observed on real remotes.
   u8 error=(!read_space && u32(read_address)+read_size>eeprom.size())?8:Read(read_space,read_slave,read_address,reply.data()+6,count);
+#if WIILLR_MOTION_PLUS
+  if(read_space)TraceSetup(0x17,read_slave,read_address,count,error);
+#endif
   if(error){reply[3]=0xf0|error;read_size=0;}
   else{reply[3]=u8((count-1)<<4);read_address+=count;read_size-=count;}
   Emit(reply.data(),u32(reply.size()));return true;
@@ -254,7 +276,14 @@ void NativeRemote::InterruptDataOutput(const u8* bytes,u32 size) {
   }
   case 0x16:
     if(size<6 || !bytes[5] || bytes[5]>16 || size<u32(6+bytes[5]))throw std::runtime_error("Malformed Wiimote memory write");
-    Ack(report,Write((flags>>2)&3,bytes[2]>>1,u16(bytes[3]<<8|bytes[4]),bytes+6,bytes[5]));return;
+    {
+      const u16 address=u16(bytes[3]<<8|bytes[4]);
+      const u8 result=Write((flags>>2)&3,bytes[2]>>1,address,bytes+6,bytes[5]);
+#if WIILLR_MOTION_PLUS
+      if(flags&12)TraceSetup(report,bytes[2]>>1,address,bytes[5],result);
+#endif
+      Ack(report,result);return;
+    }
   case 0x17:
     if(size<7)throw std::runtime_error("Truncated Wiimote memory read");
     if(read_size){Ack(report,4);return;}

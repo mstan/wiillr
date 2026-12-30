@@ -300,6 +300,7 @@ static bool poll_players(WiiGx* g,GcWiiNativePoll* status,bool native_keyboard) 
             if(!*sent || next.buttons!=prior->buttons || next.pointer_x!=prior->pointer_x ||
                next.pointer_y!=prior->pointer_y || next.pointing!=prior->pointing ||
                next.ir_pose!=prior->ir_pose || memcmp(next.accel,prior->accel,sizeof next.accel) ||
+               memcmp(next.angular,prior->angular,sizeof next.angular) ||
                next.present!=prior->present || next.pairing!=prior->pairing || !wii_nunchuk_equal(&next.nunchuk,&prior->nunchuk)) {
                 if(!wii_bluetooth_set_input_indexed(g->machine->ios.bluetooth,index,&next))return false;
             }
