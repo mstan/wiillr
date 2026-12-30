@@ -671,7 +671,17 @@ extern "C" bool wii_control_poll(WiiControl* control) {
   }
   return !control->paused;
 }
-extern "C" void wii_control_stop(WiiControl* control){delete control;}
+extern "C" void wii_control_stop(WiiControl* control){
+  if(!control)return;
+  delete control;
+  const char* path=std::getenv("WIILLR_HITCH_DUMP");
+  if(path && *path) {
+    FILE* file=fopen(path,"wb");
+    const bool written=file && gcn_hitch_dump(file);
+    const bool closed=file && fclose(file)==0;
+    if(!written || !closed)fprintf(stderr,"Could not save GPU wait diagnostics\n");
+  }
+}
 #if WIILLR_DEVELOPMENT
 extern "C" WiiEntryProbe* wii_control_probe(WiiControl* control,bool (*select_entry)(u32)) {
   if(!control || !control->server)return nullptr;
