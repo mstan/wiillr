@@ -716,16 +716,54 @@ static void function_gather(DrNativeCpu* native,u32 ea,unsigned width,u32 value)
     function_rearm(native,spent);
 }
 
+/* As in gcnllr, a synchronous transfer between ordinary RAM and the
+ * locked cache does not unwind its caller. Resolve the whole range before
+ * touching either bank. Device accesses and code writes stay checked. */
+static bool function_locked_dma(DrNativeCpu* native,u32 lower) {
+    GcnNativeMachine* m=native->host;
+    CPUState* cpu=m->cpu;
+    const u32 upper=cpu->spr[922],address=upper&~31u;
+    const u32 lines=((upper&31u)<<2)|((lower>>2)&3u);
+    const u32 bytes=(lines?lines:128u)*32u;
+    const bool load=(lower&16u)!=0;
+    u32 available=0;
+    u8* ram=gcn_mem_resolve(cpu,address,&available);
+    if(!ram || bytes>available || address>=GCN_L1_CACHE_BASE ||
+       !native->locked_cache || native->locked_cache_size!=GCN_L1_CACHE_SIZE ||
+       !function_admit(native,address,bytes,!load))return false;
+    const u32 offset=lower&((GCN_L1_CACHE_SIZE-1u)&~31u);
+    const u32 left=GCN_L1_CACHE_SIZE-offset;
+    const u32 first=bytes<left?bytes:left;
+    u8* cache=native->locked_cache;
+    cpu->spr[923]=lower&~2u;
+    if(load) {
+        gcn_reservation_written(cpu,GCN_L1_CACHE_BASE+offset,first);
+        memcpy(cache+offset,ram,first);
+        if(bytes>first) {
+            gcn_reservation_written(cpu,GCN_L1_CACHE_BASE,bytes-first);
+            memcpy(cache,ram+first,bytes-first);
+        }
+    } else {
+        gcn_reservation_written(cpu,address,bytes);
+        gcn_native_code_note_store(address,bytes);
+        memcpy(ram,cache+offset,first);
+        if(bytes>first)memcpy(ram+first,cache,bytes-first);
+    }
+    return true;
+}
+
 static u32 function_system(DrNativeCpu* native,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
     GcnNativeMachine* m=native->host;
     CPUState* cpu=m->cpu;
     const bool clock_access=op==DR_NATIVE_TB_READ ||
         ((op==DR_NATIVE_SPR_READ || op==DR_NATIVE_SPR_WRITE) &&
          (selector==22 || selector==268 || selector==269 || selector==284 || selector==285));
-    /* Locked-cache DMA can fault while touching external addresses. Let
-     * the checked owner execute that whole instruction before any effect. */
-    if(op==DR_NATIVE_SPR_WRITE && selector==923u && (value&2u))
-        function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
+    if(op==DR_NATIVE_SPR_WRITE && selector==923u && (value&2u)) {
+        if(!function_locked_dma(native,value))
+            function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
+        if(m->function_code_dirty)function_fallback(native,pc,pc+4u,DR_NATIVE_MISS_CODE);
+        return 0;
+    }
     if((op==DR_NATIVE_DC_ZERO || op==DR_NATIVE_LC_ZERO) &&
        (!gcn_mem_resolve(cpu,value&~31u,NULL) || !function_admit(native,value&~31u,32u,true)))
         function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
