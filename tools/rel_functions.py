@@ -152,6 +152,7 @@ def main(product, source, tool, output, dol_symbols, compression, build):
     # REL24 branches to another image are rebound by OSLink. Their stored
     # displacement can look like a forward jump across callback entries.
     external_tails = {i:set() for i in modules}
+    switch_cases = {i:set() for i in modules}
     for data, h, text, size in modules.values():
         for section, offset, kind, target, index, value in relocations(data, h):
             if (section == 1 and kind == 10 and target != h[0] and offset + 4 <= size
@@ -168,10 +169,25 @@ def main(product, source, tool, output, dol_symbols, compression, build):
         # Calls, prologues, relocations and callback evidence remain independent.
         forward_tails = set()
         branch_end = 0
+        switch_end = 0
         for pc in range(0, size, 4):
+            if pc < switch_end:
+                switch_cases[h[0]].add(pc)
             if pc in forward_tails and pc > branch_end:
                 starts[h[0]].add(pc)
             word = unpack(data, text+pc)
+            if word == 0x4e800420 and pc >= 8:  # bctr
+                load_ins = unpack(data, text+pc-8)
+                move = unpack(data, text+pc-4)
+                # A virtual tail call ends the callback. A bounded indexed
+                # jump instead owns the case labels up to its default arm,
+                # even where the preceding case returned independently.
+                if move == 0x7d8903a6 and load_ins >> 16 == 0x818c:
+                    external_tails[h[0]].add(pc+4)
+                elif (move & 0xfc1fffff == 0x7c0903a6
+                      and load_ins & 0xfc0007ff == 0x7c00002e
+                      and (load_ins ^ move) & 0x03e00000 == 0):
+                    switch_end = branch_end
             # Relative bc without link, positive BD, BO actually conditional.
             if word & 0xfc008003 == 0x40000000 and word & 0x02800000 != 0x02800000:
                 end = pc + (word & 0x7ffc)
@@ -203,7 +219,7 @@ def main(product, source, tool, output, dol_symbols, compression, build):
         # can span most of a module. Don't discard callback table entries
         # after a return, a tail branch or at an ABI stack-frame prologue.
         for pc in pointers[ident]:
-            if pc < 4 or pc >= size:
+            if pc < 4 or pc >= size or pc in switch_cases[ident]:
                 continue
             prev = unpack(data, text+pc-4)
             first = unpack(data, text+pc)
