@@ -11,6 +11,7 @@
 #include "wiillr/remix.h"
 #include "recomp_remix_api.h"
 #include "vi/yuy2.h"
+#include "remix_worker.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,11 @@ static struct {
     float* flat;     /* depth 0 everywhere: a picture without 3D */
     uint8_t* yuy2;   /* packed YUY2 returned to the caller */
     size_t frame_capacity,base_capacity,flat_capacity,yuy2_capacity;
+    /* The picture the core is working on. Until the worker is done, only it
+     * uses the context, `flat`, `job`, `lost` and `size_noted`. */
+    struct {GcWiiNativePicture shown;const uint32_t* output;uint32_t width,height;} job;
+    bool pending; /* the job is not presented yet */
+    bool lost;    /* the core's GPU device is gone */
     bool capturing,resident_noted,size_noted,enhanced_noted;
 } remix;
 
@@ -44,10 +50,17 @@ static void release_buffers(void) {
     remix.frame=remix.base=NULL;remix.flat=NULL;remix.yuy2=NULL;
     remix.frame_capacity=remix.base_capacity=remix.flat_capacity=remix.yuy2_capacity=0;
 }
+void wii_remix_cancel(void) {
+    if(!remix.pending)return;
+    (void)wii_remix_worker_done(true);
+    remix.pending=false;
+}
 static void drop_context(void) {
+    wii_remix_cancel();
+    wii_remix_worker_stop();
     /* Destroy the context BEFORE any host buffer it may still borrow. */
     RrmxContext* context=remix.context;
-    remix.context=NULL;
+    remix.context=NULL;remix.lost=false;
     if(context)rrmx_api_destroy(context);
     release_buffers();
     if(remix.capturing && picture)picture->set_capture(0);
@@ -83,6 +96,7 @@ static int watch_filtered_frame(uint32_t address,const GcWiiNativePresentationFr
 }
 const GcWiiNativePresentationApi* wii_remix_attach(const GcWiiNativePresentationApi* api,
                                                    const GcWiiNativePictureApi* pictures) {
+    wii_remix_cancel();
     remix.capturing=false;
     memset(views,0,sizeof views);next_view=0;
     service=api;picture=pictures;
@@ -198,11 +212,7 @@ static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* ou
     rrmx_api_submit_frame_3d(context,&meta);
     if(!rrmx_api_on_frame_argb(context,in->pixels,in->width,(int)in->width,(int)in->height)) {
         const char* backend=rrmx_api_active_backend_name(context);
-        if(backend && !strcmp(backend,"none")) {
-            /* The GPU device is gone. Drop the remix and keep presenting. */
-            drop_context();
-            fprintf(stderr,"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
-        }
+        if(backend && !strcmp(backend,"none"))remix.lost=true;
         return NULL;
     }
     const uint32_t* output=NULL;
@@ -216,27 +226,50 @@ static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* ou
         if(!remix.size_noted) {
             remix.size_noted=true;
             fprintf(stderr,"[wiillr_remix] A %dx%d remix picture does not have the shape of the %ux%u "
-                           "original. Showing the normal picture.\n",width,height,in->width,in->height);
+                           "original and is not shown.\n",width,height,in->width,in->height);
         }
         return NULL;
     }
     *out_width=(uint32_t)width;*out_height=(uint32_t)height;
     return output;
 }
-/* The whole picture the renderer is about to show, at its own size. */
+/* The GPU device is gone. Drop the remix and keep presenting. */
+static void drop_after_loss(void) {
+    if(!remix.lost)return;
+    drop_context();
+    fprintf(stderr,"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
+}
+static void work_on_picture(void) {
+    const GcWiiNativePicture* shown=&remix.job.shown;
+    const bool scene=(shown->flags&GC_WII_NATIVE_PICTURE_SCENE)!=0 && shown->depth;
+    const Input in={shown->width,shown->height,shown->argb,scene?shown->depth:NULL,scene?shown->overlay:NULL};
+    remix.job.output=run_core(&in,&remix.job.width,&remix.job.height);
+}
+bool wii_remix_pending(void){return remix.pending;}
+bool wii_remix_service(bool wait) {
+    if(!remix.pending || !wii_remix_worker_done(wait))return true;
+    remix.pending=false;
+    const uint32_t* output=remix.job.output;
+    const GcWiiNativePicture* shown=&remix.job.shown;
+    /* Without a remix the picture is shown as it was read: the guest may have
+     * begun to change the bytes it came from. */
+    const bool presented=(output && picture->present(output,remix.job.width,remix.job.height,remix.job.width)) ||
+        picture->present(shown->argb,shown->width,shown->height,shown->width);
+    drop_after_loss();
+    return presented;
+}
+/* The whole picture the renderer is about to show, at its own size. The core
+ * works on it while the game goes on; wii_remix_service() presents it. */
 static WiiRemixResult remix_picture(const uint8_t* yuy2,uint32_t width,uint32_t height,
                                     uint32_t stride,uint32_t address) {
     /* Depth belongs to display copies made from here on. */
     if(!remix.capturing)remix.capturing=picture->set_capture(1)!=0;
-    GcWiiNativePicture shown;
-    memset(&shown,0,sizeof shown);
-    if(!picture->read(address,yuy2,width,height,stride,&shown) || !shown.argb || !shown.width || !shown.height)
+    memset(&remix.job,0,sizeof remix.job);
+    GcWiiNativePicture* shown=&remix.job.shown;
+    if(!picture->read(address,yuy2,width,height,stride,shown) || !shown->argb || !shown->width || !shown->height)
         return WII_REMIX_NORMAL;
-    const bool scene=(shown.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0 && shown.depth;
-    const Input in={shown.width,shown.height,shown.argb,scene?shown.depth:NULL,scene?shown.overlay:NULL};
-    uint32_t out_width=0,out_height=0;
-    const uint32_t* output=run_core(&in,&out_width,&out_height);
-    if(!output || !picture->present(output,out_width,out_height,out_width))return WII_REMIX_NORMAL;
+    remix.pending=true;
+    wii_remix_worker_start(work_on_picture);
     return WII_REMIX_PRESENTED;
 }
 
@@ -274,7 +307,10 @@ WiiRemixResult wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t hei
     const Input in={width,height,remix.frame,NULL,NULL};
     uint32_t out_width=0,out_height=0;
     const uint32_t* output=run_core(&in,&out_width,&out_height);
-    if(!output)return WII_REMIX_NORMAL;
+    if(!output) {
+        drop_after_loss();
+        return WII_REMIX_NORMAL;
+    }
     if(out_width%width) {
         if(!remix.size_noted) {
             remix.size_noted=true;

@@ -104,9 +104,11 @@ commits nothing, so no remix runs there.
   saved in a state. Game logic, saves and scanout captures see the unmodified
   picture.
 - Each remixed picture is read back from the GPU and uploaded again, on top of
-  the core's own time. All of it happens inside the present step, so the
-  picture shown is always the current one. The step takes longer the higher the
-  internal resolution is, and a slow core can cost frames there.
+  the core's own time. The machine thread waits for the read, so picture and
+  depth always belong together. The core then works on a thread of its own while
+  the game goes on. The picture is presented as soon as the core is done, at the
+  latest before the next field, so none is skipped or shown out of order. When
+  the core needs longer than a field, the game waits for it and slows down.
 - `hd_scale` multiplies the size of the picture the renderer shows, so with
   Mods > Internal resolution above 1x the core works on far more pixels than
   the window may have. The adapter shows what the package asks for: the core's
@@ -139,8 +141,9 @@ The option adds these to CTest:
 - `wii_remix_scanout_capture`: the real `wii_gx_tick` scanout path with a
   recording core and a recording renderer. Inactive does nothing. With the
   picture extension: picture, depth and mask arrive unchanged, 2D is flat, the
-  output is presented at full size, every refusal shows the guest's own bytes,
-  and the capture stops with the remix. Without it: the engine's own decode,
+  output is presented at full size, every refusal shows the picture as it was
+  read, the game goes on while the core works, the last service before a field
+  waits, and the capture stops with the remix. Without it: the engine's own decode,
   untouched pixel pairs stay bit-exact, and it stands down for margins and
   higher resolution. Guest memory is never written; device loss.
 - `wii_remix_stub_notice`: the default link. Notice path and untouched version

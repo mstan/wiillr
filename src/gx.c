@@ -442,6 +442,9 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
     if(wii_machine_private_gather(m))m->gp.stream=&m->gx_stream;
     m->gx_fifo=fifo;m->gx_peek=g->api->peek?peek:NULL;m->gx_user=g;gcn_gp_set_drain_hook(&m->gp,drain,g);return true;
 }
+#if WIILLR_VISUAL_REMIX
+static u64 remix_due; /* the field boundary after the last remixed scanout */
+#endif
 bool wii_gx_tick(WiiGx* g) {
     if(!g->api)return true;
     if(g->cpu->cycles-g->last_service<WII_GX_SERVICE_PERIOD && g->machine->fields==g->scanouts)return true;
@@ -450,6 +453,12 @@ bool wii_gx_tick(WiiGx* g) {
     if(g->machine->observe_cpu)g->machine->observe_cpu(g->cpu);
 #endif
     if(g->api->service && !g->api->service())return false;
+#if WIILLR_VISUAL_REMIX
+    /* A field boundary sleeps to keep the pace, so the last service before it
+     * waits for the core. The picture is shown when it is ready, not later. */
+    if(wii_remix_pending() && !wii_remix_service(g->machine->fields!=g->scanouts ||
+       g->cpu->cycles+2*WII_GX_SERVICE_PERIOD>=remix_due))return false;
+#endif
     if(g->machine->fields!=g->scanouts) {
 #if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
         if(players.owner==g && players.scale) {
@@ -496,6 +505,8 @@ bool wii_gx_tick(WiiGx* g) {
                     const WiiRemixResult result=wii_remix_scanout(range.bytes,width,height,stride,address,enhanced,&shown);
                     if(result==WII_REMIX_REPLACED)shown_stride=width*2u;
                     presented=result==WII_REMIX_PRESENTED;
+                    const double period=g->machine->pacing.period_seconds; /* 0 when nothing sleeps */
+                    remix_due=period>0?g->cpu->cycles+(u64)(period*g->machine->vi.core_clock):UINT64_MAX;
                 }
             }
 #endif

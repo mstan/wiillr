@@ -6,6 +6,7 @@ extern "C" {
 bool wii_fs_state(WiiFs*,void*,size_t,bool);
 #include "memory/memory.h"
 #include "wiillr/gx_output.h"
+#include "wiillr/remix.h"
 }
 #include <recomp_persistence/state_envelope.hpp>
 #include <recomp_persistence/sha256.hpp>
@@ -142,6 +143,9 @@ struct Image {
         check(gcn_dsp_engine_restore(m.dsp.engine,dsp.data(),dsp.size()),"DSP restore");
         check(api.restore(gpu.data(),gpu.size()),"GPU restore");
         check(wii_state_code(&c,&decrementer,modules.data(),true),"compiled module restore");
+#if WIILLR_VISUAL_REMIX
+        wii_remix_cancel(); /* a picture from before the restore */
+#endif
         if(g.scanout_width && g.scanout_height) {
             const u64 extent=u64(g.scanout_height-1)*g.scanout_stride+u64(g.scanout_width)*2;
             u32 available=0;

@@ -75,9 +75,10 @@ else()
   message(STATUS "wiillr: Visual Remix linked: recomp-remix-api::stub")
 endif()
 
-target_sources(wii_boot PRIVATE src/remix.c)
+target_sources(wii_boot PRIVATE src/remix.c src/remix_worker.cpp)
 target_compile_definitions(wii_boot PUBLIC WIILLR_VISUAL_REMIX=1)
-target_link_libraries(wii_boot PRIVATE wii_remix_impl)
+find_package(Threads REQUIRED)
+target_link_libraries(wii_boot PRIVATE Threads::Threads wii_remix_impl)
 
 if(NOT BUILD_TESTING)
   return()
@@ -91,12 +92,12 @@ add_test(NAME wii_remix_scanout_capture COMMAND test_wii_remix_capture "${CMAKE_
 
 # The adapter alone, compiled against one core for each test.
 function(_wii_remix_adapter_test target core kind)
-  add_executable(${target} tests/test_remix_adapter.c src/remix.c)
+  add_executable(${target} tests/test_remix_adapter.c src/remix.c src/remix_worker.cpp)
   target_include_directories(${target} PRIVATE include
     $<TARGET_PROPERTY:gcn_runtime_core,INTERFACE_INCLUDE_DIRECTORIES>)
   target_compile_definitions(${target} PRIVATE WIILLR_VISUAL_REMIX=1 WII_REMIX_TEST_CORE=${kind}
     "WII_REMIX_TEST_EXAMPLES=\"${_wii_remix_api}/examples\"")
-  target_link_libraries(${target} PRIVATE ${core})
+  target_link_libraries(${target} PRIVATE Threads::Threads ${core})
 endfunction()
 _wii_remix_adapter_test(test_wii_remix_stub recomp-remix-api::stub 0)
 add_test(NAME wii_remix_stub_notice COMMAND test_wii_remix_stub "${CMAKE_CURRENT_BINARY_DIR}")
@@ -123,9 +124,9 @@ foreach(_wii_remix_mods test_wii_remix_mods test_wii_remix_mods_absent)
     "WII_REMIX_TEST_EXAMPLES=\"${_wii_remix_api}/examples\"")
   target_link_libraries(${_wii_remix_mods} PRIVATE recomp-mod-core::core recomp-persistence-core::core)
 endforeach()
-target_sources(test_wii_remix_mods PRIVATE src/remix.c)
+target_sources(test_wii_remix_mods PRIVATE src/remix.c src/remix_worker.cpp)
 target_compile_definitions(test_wii_remix_mods PRIVATE WIILLR_VISUAL_REMIX=1)
-target_link_libraries(test_wii_remix_mods PRIVATE recomp-remix-api::sample_core)
+target_link_libraries(test_wii_remix_mods PRIVATE Threads::Threads recomp-remix-api::sample_core)
 add_test(NAME wii_remix_mod_catalog COMMAND test_wii_remix_mods "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME wii_remix_mod_catalog_without_adapter
   COMMAND test_wii_remix_mods_absent "${CMAKE_CURRENT_BINARY_DIR}")

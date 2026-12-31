@@ -11,6 +11,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+static void pause_us(unsigned us){Sleep((us+999)/1000);}
+#else
+#include <unistd.h>
+static void pause_us(unsigned us){usleep(us);}
+#endif
 
 static int failures;
 #define CHECK(x) do {if(!(x)){++failures;printf("FAIL %d: %s\n",__LINE__,#x);}}while(0)
@@ -47,6 +54,10 @@ static struct {
     uint32_t input[MAX_PIXELS],output[MAX_PIXELS*4];
     int output_width,output_height;
     bool lost,meta_pending;
+    /* The core runs on a thread of the adapter's. */
+    volatile bool gate,busy;
+    volatile unsigned delay_us;
+    bool destroyed_busy;
 } spy;
 uint32_t rrmx_api_version(void){return RECOMP_REMIX_API_VERSION;}
 void rrmx_api_get_build_info(RrmxBuildInfo* out) {
@@ -66,7 +77,7 @@ RrmxStatus rrmx_api_create(const RrmxCreateDesc* desc,RrmxContext** out,char* er
     snprintf(spy.entry,sizeof spy.entry,"%s",desc->entry_file?desc->entry_file:"");
     *out=&spy.context;return RRMX_STATUS_OK;
 }
-void rrmx_api_destroy(RrmxContext* context){if(context==&spy.context)++spy.destroys;}
+void rrmx_api_destroy(RrmxContext* context){if(spy.busy)spy.destroyed_busy=true;if(context==&spy.context)++spy.destroys;}
 void rrmx_api_submit_layers_2d(RrmxContext* c,const RrmxLayer2D* l,size_t n){(void)c;(void)l;(void)n;++spy.lists_2d;}
 void rrmx_api_submit_sprites_2d(RrmxContext* c,const RrmxSprite2D* s,size_t n){(void)c;(void)s;(void)n;++spy.lists_2d;}
 void rrmx_api_submit_frame_3d(RrmxContext* context,const RrmxFrame3D* frame) {
@@ -82,8 +93,10 @@ void rrmx_api_submit_frame_3d(RrmxContext* context,const RrmxFrame3D* frame) {
 /* A block of whole pairs that share a color, and one lone pixel. */
 static uint32_t remixed(uint32_t x,uint32_t y){x>>=1;return 0xff000000u|((x*37u+y*11u)&255u)<<16|(200u-(y&63u))<<8|((x*5u^y)&255u);}
 static bool changed_pixel(uint32_t x,uint32_t y){return (x>=8 && x<14 && y>=1 && y<3) || (x==3 && y==3);}
-bool rrmx_api_on_frame_argb(RrmxContext* context,uint32_t* pixels,size_t stride,int width,int height) {
+static bool work(RrmxContext* context,uint32_t* pixels,size_t stride,int width,int height) {
     (void)context;
+    spy.busy=true;while(spy.gate)pause_us(200);
+    if(spy.delay_us)pause_us(spy.delay_us);
     /* The frame description must arrive first, once for each frame. */
     if(!spy.meta_pending)++spy.order_errors;
     spy.meta_pending=false;
@@ -110,6 +123,11 @@ bool rrmx_api_on_frame_argb(RrmxContext* context,uint32_t* pixels,size_t stride,
     case DEVICE_LOSS:spy.lost=true;return false;
     default:return false;
     }
+}
+bool rrmx_api_on_frame_argb(RrmxContext* context,uint32_t* pixels,size_t stride,int width,int height) {
+    const bool changed=work(context,pixels,stride,width,height);
+    spy.busy=false;
+    return changed;
 }
 bool rrmx_api_get_output_frame_argb(const RrmxContext* context,const uint32_t** pixels,int* width,int* height,int* scale) {
     (void)context;
@@ -155,7 +173,7 @@ static struct {
     uint32_t argb[MAX_PIXELS],lent[MAX_PIXELS],overlay[MAX_PIXELS],output[MAX_PIXELS*4];
     float depth[MAX_PIXELS];
     bool with_overlay,refuse_read,refuse_present;
-    u32 out_width,out_height,out_stride;
+    u32 out_width,out_height,out_stride,refuse_width;
 } renderer;
 static int set_capture(u32 enabled){++renderer.captures;renderer.capture=enabled;return 1;}
 static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 stride,GcWiiNativePicture* out) {
@@ -171,7 +189,7 @@ static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 str
 }
 static int present_picture(const uint32_t* argb,u32 width,u32 height,u32 stride) {
     ++renderer.presents;
-    if(renderer.refuse_present)return 0;
+    if(renderer.refuse_present || width==renderer.refuse_width)return 0;
     renderer.out_width=width;renderer.out_height=height;renderer.out_stride=stride;
     for(u32 y=0;y<height;++y)memcpy(renderer.output+(size_t)y*width,argb+(size_t)y*stride,width*sizeof *argb);
     return 1;
@@ -198,9 +216,22 @@ static void set_scanout(u32 w,u32 h,u32 row_bytes) {
     }
     memcpy(snapshot,cpu.ram+XFB,row_bytes*h);
 }
-static bool scanout(void) {
+static bool field(void) {
     ++machine.fields;cpu.cycles+=WII_GX_SERVICE_PERIOD;
     return wii_gx_tick(&gx);
+}
+static bool service(void) {
+    cpu.cycles+=WII_GX_SERVICE_PERIOD;
+    return wii_gx_tick(&gx);
+}
+static bool finish_services(void);
+/* A scanout, and the services up to the present of its picture. */
+static bool scanout(void) {
+    return field() && finish_services();
+}
+static bool finish_services(void) {
+    for(int n=0;wii_remix_pending() && n<5000;++n){pause_us(200);if(!service())return false;}
+    return !wii_remix_pending();
 }
 static bool stock_shown(void) {
     return shown.bytes==cpu.ram+XFB && shown.width==width && shown.height==height && shown.stride==stride;
@@ -364,26 +395,66 @@ int main(int argc,char** argv) {
     renderer.width=16;renderer.height=8;
     CHECK(scanout() && spy.width==16 && all_flat());check_presented(16,8,2);
     CHECK(shown.presents==stock);
-    /* Whatever fails, the renderer shows the guest's own bytes, once. */
+    /* A core with nothing to show: the renderer's picture, exactly as read,
+     * even when the guest has begun to change the bytes it came from. */
     renderer.flags=GC_WII_NATIVE_PICTURE_SCENE;
-    spy.mode=KEEP;CHECK(scanout() && shown.presents==++stock && stock_shown());
-    spy.mode=ODD_SIZE;CHECK(scanout() && shown.presents==++stock && stock_shown());
-    spy.mode=IN_PLACE;renderer.refuse_present=true;
-    CHECK(scanout() && shown.presents==++stock && stock_shown());renderer.refuse_present=false;
+    spy.mode=KEEP;
+    unsigned given=renderer.presents;
+    CHECK(scanout() && shown.presents==stock && renderer.presents==given+1);
+    CHECK(renderer.out_width==16 && renderer.out_height==8 && !memcmp(renderer.output,renderer.argb,16*8*4));
+    spy.mode=ODD_SIZE;CHECK(scanout() && shown.presents==stock && renderer.out_width==16 && renderer.out_height==8);
+    /* A refused size falls back to that too. A renderer that refuses its own
+     * picture has failed. */
+    spy.mode=DOUBLE_SIZE;renderer.refuse_width=32;given=renderer.presents;
+    CHECK(scanout() && renderer.presents==given+2 && renderer.out_width==16);
+    renderer.refuse_width=0;renderer.refuse_present=true;
+    CHECK(!scanout());renderer.refuse_present=false;
+    /* The game goes on while the core works, and the picture is presented at
+     * the first service after it. */
+    spy.mode=IN_PLACE;spy.gate=true;given=renderer.presents;
+    machine.pacing.period_seconds=.016;machine.vi.core_clock=729000000;
+    CHECK(field() && wii_remix_pending());
+    for(int n=0;n<20;++n)CHECK(service() && wii_remix_pending());
+    CHECK(renderer.presents==given);
+    spy.gate=false;CHECK(finish_services() && renderer.presents==given+1);check_presented(16,8,1);
+    /* The last service before the field boundary, which sleeps, waits. */
+    spy.delay_us=20000;CHECK(field() && wii_remix_pending() && renderer.presents==given+1);
+    cpu.cycles+=(u64)(.016*729000000)-2*WII_GX_SERVICE_PERIOD;
+    CHECK(wii_gx_tick(&gx) && !wii_remix_pending() && renderer.presents==given+2);
+    /* So does the next scanout, before its own picture is read. */
+    machine.pacing.period_seconds=0;
+    CHECK(field() && wii_remix_pending());
+    cpu.cycles+=(u64)729000000;CHECK(field() && renderer.presents==given+3 && wii_remix_pending());
+    /* A cancelled picture is never shown; the core has finished by then. */
+    seen=spy.frames;wii_remix_cancel();
+    CHECK(!wii_remix_pending() && spy.frames==seen+1 && !spy.busy && renderer.presents==given+3);
+    /* So is one whose session ends. */
+    CHECK(field() && wii_remix_pending());
+    CHECK(!wii_remix_attach(NULL,NULL) && !wii_remix_pending() && renderer.presents==given+3);
+    CHECK(wii_remix_attach(&presentation,&pictures)==&presentation);
+    /* Without a picture the renderer shows the guest's own bytes, once. */
+    CHECK(wii_remix_active());spy.delay_us=0;stock=shown.presents;
+    spy.mode=IN_PLACE;
     seen=spy.frames;renderer.refuse_read=true;
     CHECK(scanout() && shown.presents==++stock && stock_shown() && spy.frames==seen);renderer.refuse_read=false;
     CHECK(guest_untouched() && count_of(stderr_text(),"\n")==2);
-    /* Off: the capture stops and the extension is not touched again. */
-    wii_remix_shutdown();
-    CHECK(renderer.captures==2 && !renderer.capture);
+    /* Off while the core works: it is waited for, then destroyed, and the
+     * capture stops. The extension is not touched again. */
+    spy.delay_us=20000;CHECK(field() && wii_remix_pending());
+    given=renderer.presents;const unsigned captures=renderer.captures;
+    wii_remix_shutdown();spy.delay_us=0;
+    CHECK(!wii_remix_pending() && !spy.busy && !spy.destroyed_busy && renderer.presents==given);
+    CHECK(renderer.captures==captures+1 && !renderer.capture);
     unsigned reads=renderer.reads;
-    CHECK(scanout() && scanout() && stock_shown() && renderer.reads==reads && renderer.captures==2);
+    CHECK(scanout() && scanout() && stock_shown() && renderer.reads==reads && renderer.captures==captures+1);
     /* On again in the same session, then the device is lost. */
     CHECK(wii_remix_activate_package("example-game-us",NULL,"/packages/example",NULL,0)==RRMX_STATUS_OK);
-    CHECK(scanout() && renderer.captures==3 && renderer.capture==1 && renderer.reads==reads+1);
+    CHECK(scanout() && renderer.captures==captures+2 && renderer.capture==1 && renderer.reads==reads+1);
     stock=shown.presents;spy.mode=DEVICE_LOSS;
-    CHECK(scanout() && shown.presents==stock+1 && stock_shown() && !wii_remix_active());
-    CHECK(renderer.captures==4 && !renderer.capture);
+    CHECK(scanout() && shown.presents==stock && !wii_remix_active());
+    CHECK(!memcmp(renderer.output,renderer.argb,renderer.width*renderer.height*4u));
+    CHECK(renderer.captures==captures+3 && !renderer.capture);
+    CHECK(scanout() && shown.presents==stock+1 && stock_shown());
     CHECK(count_of(stderr_text(),"disabled after GPU device loss")==1);
     CHECK(!wii_remix_attach(NULL,NULL));
     raster_scale=1;spy.mode=IN_PLACE;
