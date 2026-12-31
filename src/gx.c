@@ -8,6 +8,9 @@
 #include "wiillr/host_session.h"
 #include "wiillr/gx_output.h"
 #include "wiillr/keyboard.h"
+#if WIILLR_VISUAL_REMIX
+#include "wiillr/remix.h"
+#endif
 #include "memory/reservation.h"
 #include "cpu/native_code.h"
 #include <stdio.h>
@@ -409,6 +412,10 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
 #endif
     g->presentation=presentation_get?presentation_get(GC_WII_NATIVE_PRESENTATION_ABI):NULL;
     if(!g->presentation && presentation_get)g->presentation=presentation_get(1);
+#if WIILLR_VISUAL_REMIX
+    const GcWiiNativePictureGetApi picture_get=(GcWiiNativePictureGetApi)wii_gx_extension(g,"gc_wii_native_picture_get_api");
+    g->presentation=wii_remix_attach(g->presentation,picture_get?picture_get(GC_WII_NATIVE_PICTURE_ABI):NULL);
+#endif
 #ifdef _WIN32
     GcWiiNativeResolutionGetApi resolution_get=(GcWiiNativeResolutionGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_resolution_get_api");
 #else
@@ -435,6 +442,9 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
     if(wii_machine_private_gather(m))m->gp.stream=&m->gx_stream;
     m->gx_fifo=fifo;m->gx_peek=g->api->peek?peek:NULL;m->gx_user=g;gcn_gp_set_drain_hook(&m->gp,drain,g);return true;
 }
+#if WIILLR_VISUAL_REMIX
+static u64 remix_due; /* the field boundary after the last remixed scanout */
+#endif
 bool wii_gx_tick(WiiGx* g) {
     if(!g->api)return true;
     if(g->cpu->cycles-g->last_service<WII_GX_SERVICE_PERIOD && g->machine->fields==g->scanouts)return true;
@@ -443,6 +453,15 @@ bool wii_gx_tick(WiiGx* g) {
     if(g->machine->observe_cpu)g->machine->observe_cpu(g->cpu);
 #endif
     if(g->api->service && !g->api->service())return false;
+#if WIILLR_VISUAL_REMIX
+    /* A field boundary sleeps to keep the pace, so the last service before it
+     * may wait for the core. Pictures the renderer keeps to itself have no
+     * place in a queue, so with those nothing is read ahead. */
+    if(g->machine->fields!=g->scanouts) {
+        if(wii_remix_active() && !wii_remix_field(g->output?0:g->machine->pacing.period_seconds))return false;
+    }else if(wii_remix_pending() &&
+       !wii_remix_service(g->cpu->cycles+2*WII_GX_SERVICE_PERIOD>=remix_due))return false;
+#endif
     if(g->machine->fields!=g->scanouts) {
 #if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
         if(players.owner==g && players.scale) {
@@ -474,7 +493,27 @@ bool wii_gx_tick(WiiGx* g) {
             }
 #endif
             const int resident=wii_gx_output_present(g,address,width,height,stride);
-            if(resident<0 || (!resident && !g->api->present(range.bytes,width,height,stride)))return false;
+            if(resident<0)return false;
+            const u8* shown=range.bytes;u32 shown_stride=stride;
+            bool presented=resident!=0;
+#if WIILLR_VISUAL_REMIX
+            /* An enabled remix package works on the finished picture. Guest
+             * memory is only read; one null check when no package is enabled. */
+            if(wii_remix_active()) {
+                if(resident)wii_remix_note_resident();
+                else {
+                    u32 raster_width=0,raster_height=0;
+                    const bool enhanced=g->resolution && g->resolution->raster_size &&
+                        g->resolution->raster_size(&raster_width,&raster_height) && raster_width>640;
+                    const WiiRemixResult result=wii_remix_scanout(range.bytes,width,height,stride,address,enhanced,&shown);
+                    if(result==WII_REMIX_REPLACED)shown_stride=width*2u;
+                    presented=result==WII_REMIX_PRESENTED;
+                    const double period=g->machine->pacing.period_seconds; /* 0 when nothing sleeps */
+                    remix_due=period>0?g->cpu->cycles+(u64)(period*g->machine->vi.core_clock):UINT64_MAX;
+                }
+            }
+#endif
+            if(!presented && !g->api->present(shown,width,height,shown_stride))return false;
             g->scanout_address=address;g->scanout_width=width;g->scanout_height=height;g->scanout_stride=stride;
         }
     }
@@ -568,6 +607,9 @@ void wii_gx_stop(WiiGx* g) {
     if(g==interpolation_owner){interpolation_owner=NULL;interpolation=NULL;}
 #endif
     if(g==fit_view.owner)memset(&fit_view,0,sizeof fit_view);
+#if WIILLR_VISUAL_REMIX
+    wii_remix_attach(NULL,NULL);
+#endif
     if(g==wide_console)wide_console=NULL;
     if(g==calibrated_console)calibrated_console=NULL;
     g->video=NULL;g->presentation=NULL;g->resolution=NULL;

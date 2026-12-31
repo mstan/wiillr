@@ -40,6 +40,10 @@ Controller; this is separate from typing through the USB keyboard peripheral.
 Direct-to-game packages disable the original Wii HOME overlay by default.
 F1 still opens the in-session launcher settings. Wii Menu packages retain HOME.
 
+A build made with `-DWIILLR_VISUAL_REMIX=ON` also accepts data-only remix
+packages that change the finished picture. It is off by default; see
+[VISUAL_REMIX.md](VISUAL_REMIX.md).
+
 An optional shared pre-boot UI is available in the strict native build with
 `-DWIILLR_LAUNCHER=ON` (SDL3, native IOS and native graphics required).
 Prefix the existing `wiillr-native` arguments with `--launcher`; use
