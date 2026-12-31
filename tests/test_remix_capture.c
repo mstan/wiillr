@@ -152,7 +152,7 @@ static struct {
     unsigned captures,reads,presents;
     u32 capture,address,width,height,flags;
     const u8* bytes;
-    uint32_t argb[MAX_PIXELS],overlay[MAX_PIXELS],output[MAX_PIXELS*4];
+    uint32_t argb[MAX_PIXELS],lent[MAX_PIXELS],overlay[MAX_PIXELS],output[MAX_PIXELS*4];
     float depth[MAX_PIXELS];
     bool with_overlay,refuse_read,refuse_present;
     u32 out_width,out_height,out_stride;
@@ -163,7 +163,9 @@ static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 str
     ++renderer.reads;renderer.address=address;renderer.bytes=bytes;
     if(renderer.refuse_read)return 0;
     const bool scene=(renderer.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0;
-    *out=(GcWiiNativePicture){renderer.width,renderer.height,renderer.flags,renderer.argb,
+    /* The caller may change what it is lent. */
+    memcpy(renderer.lent,renderer.argb,sizeof renderer.lent);
+    *out=(GcWiiNativePicture){renderer.width,renderer.height,renderer.flags,renderer.lent,
         scene?renderer.depth:NULL,scene && renderer.with_overlay?renderer.overlay:NULL};
     return 1;
 }

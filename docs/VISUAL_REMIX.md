@@ -104,8 +104,13 @@ commits nothing, so no remix runs there.
   saved in a state. Game logic, saves and scanout captures see the unmodified
   picture.
 - Each remixed picture is read back from the GPU and uploaded again, on top of
-  the core's own time. The present step takes longer the higher the internal
-  resolution is, and a slow core can cost frames there.
+  the core's own time. All of it happens inside the present step, so the
+  picture shown is always the current one. The step takes longer the higher the
+  internal resolution is, and a slow core can cost frames there.
+- `hd_scale` multiplies the size of the picture the renderer shows, so with
+  Mods > Internal resolution above 1x the core works on far more pixels than
+  the window may have. The adapter shows what the package asks for: the core's
+  API has no way to tell it a largest useful size.
 - A HUD drawn before a texture copy in the middle of a frame is not in the mask,
   and a menu drawn with a perspective projection counts as part of the scene.
   An overlay that changes more than half of the picture (a fade) is not masked.

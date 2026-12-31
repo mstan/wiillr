@@ -23,7 +23,7 @@ static struct {
     RrmxContext* context;
     /* The core may keep `frame` as its output until the next frame, so the
      * buffers are released only after the context is destroyed. */
-    uint32_t* frame; /* the picture given to the core, which may change it */
+    uint32_t* frame; /* a decoded scanout for the core, which may change it */
     uint32_t* base;  /* the scanout as decoded, to find changed pixels */
     float* flat;     /* depth 0 everywhere: a picture without 3D */
     uint8_t* yuy2;   /* packed YUY2 returned to the caller */
@@ -175,10 +175,11 @@ static uint32_t sample(const uint32_t* pixels,size_t stride,unsigned scale,uint3
 }
 typedef struct {
     uint32_t width,height;
+    uint32_t* pixels;        /* the picture, which the core may change */
     const float* depth;      /* width*height, or NULL for a picture without 3D */
     const uint32_t* overlay; /* width*height, or NULL */
 } Input;
-/* Hand remix.frame to the core. Returns its picture and size, or NULL to show
+/* Hand a picture to the core. Returns its picture and size, or NULL to show
  * the normal one: nothing changed, a shape that does not fit, or no device. */
 static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* out_height) {
     RrmxContext* context=remix.context;
@@ -195,7 +196,7 @@ static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* ou
     meta.depth_stride_floats=in->width;
     meta.hud_mask_argb=in->overlay;
     rrmx_api_submit_frame_3d(context,&meta);
-    if(!rrmx_api_on_frame_argb(context,remix.frame,in->width,(int)in->width,(int)in->height)) {
+    if(!rrmx_api_on_frame_argb(context,in->pixels,in->width,(int)in->width,(int)in->height)) {
         const char* backend=rrmx_api_active_backend_name(context);
         if(backend && !strcmp(backend,"none")) {
             /* The GPU device is gone. Drop the remix and keep presenting. */
@@ -209,7 +210,7 @@ static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* ou
     if(!rrmx_api_get_output_frame_argb(context,&output,&width,&height,NULL) || !output ||
        width<=0 || height<=0 || width>RECOMP_REMIX_MAX_OUTPUT_DIM || height>RECOMP_REMIX_MAX_OUTPUT_DIM) {
         *out_width=in->width;*out_height=in->height;
-        return remix.frame; /* The core changed the base frame in place. */
+        return in->pixels; /* The core changed the base frame in place. */
     }
     if((uint64_t)width*in->height!=(uint64_t)height*in->width) {
         if(!remix.size_noted) {
@@ -231,11 +232,8 @@ static WiiRemixResult remix_picture(const uint8_t* yuy2,uint32_t width,uint32_t 
     memset(&shown,0,sizeof shown);
     if(!picture->read(address,yuy2,width,height,stride,&shown) || !shown.argb || !shown.width || !shown.height)
         return WII_REMIX_NORMAL;
-    const size_t bytes=(size_t)shown.width*shown.height*sizeof *remix.frame;
-    if(!reserve((void**)&remix.frame,&remix.frame_capacity,bytes))return WII_REMIX_NORMAL;
-    memcpy(remix.frame,shown.argb,bytes);
     const bool scene=(shown.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0 && shown.depth;
-    const Input in={shown.width,shown.height,scene?shown.depth:NULL,scene?shown.overlay:NULL};
+    const Input in={shown.width,shown.height,shown.argb,scene?shown.depth:NULL,scene?shown.overlay:NULL};
     uint32_t out_width=0,out_height=0;
     const uint32_t* output=run_core(&in,&out_width,&out_height);
     if(!output || !picture->present(output,out_width,out_height,out_width))return WII_REMIX_NORMAL;
@@ -273,7 +271,7 @@ WiiRemixResult wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t hei
         }
     }
     memcpy(remix.frame,remix.base,pixels*sizeof *remix.frame);
-    const Input in={width,height,NULL,NULL};
+    const Input in={width,height,remix.frame,NULL,NULL};
     uint32_t out_width=0,out_height=0;
     const uint32_t* output=run_core(&in,&out_width,&out_height);
     if(!output)return WII_REMIX_NORMAL;
