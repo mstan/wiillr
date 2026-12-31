@@ -340,6 +340,7 @@ static void check_presented(u32 w,u32 h,u32 scale) {
 static const double period_ms=10;
 static _Thread_local bool game_thread;
 static double game_ms;
+static double game_work_ms; /* what the game itself needs, after a picture it waits for */
 static double simulated_clock(void){return game_thread?game_ms:core_ms;}
 static bool last_service(void) {
     cpu.cycles+=(u64)(machine.pacing.period_seconds*729000000)-2*WII_GX_SERVICE_PERIOD;
@@ -359,7 +360,8 @@ static bool paced_field(void) {
     }
     if(!last_service())return false;
     const bool waited=!wii_remix_pending();
-    game_ms+=waited && spy.cost_ms>period_ms?spy.cost_ms:period_ms;
+    const double busy=game_work_ms+(waited?spy.cost_ms:0);
+    game_ms+=busy>period_ms?busy:period_ms;
     return true;
 }
 static bool paced_fields(unsigned count) {
@@ -384,6 +386,16 @@ static void check_read_ahead(void) {
     /* One slow stretch is not enough. */
     spy.cost_ms=1.5*period_ms;CHECK(paced_fields(100));
     spy.cost_ms=.9*period_ms;CHECK(paced_fields(120) && !wii_remix_pending());
+    /* A light picture is not what makes this game late. */
+    game_work_ms=.9*period_ms;
+    spy.cost_ms=.4*period_ms;CHECK(paced_fields(600) && !wii_remix_pending());
+    /* A core that fits, but not together with the game. */
+    game_work_ms=.5*period_ms;
+    spy.cost_ms=.8*period_ms;CHECK(paced_fields(300) && wii_remix_pending());
+    /* It fits only because it is read ahead, so that stays. */
+    CHECK(paced_fields(1500) && wii_remix_pending());
+    game_work_ms=0;
+    spy.cost_ms=.4*period_ms;CHECK(paced_fields(1000) && !wii_remix_pending() && renderer.last_out==renderer.tag);
     /* A core that keeps the game late: one more picture is read, no more. */
     CHECK(go_ahead());
     CHECK(renderer.most_waiting==2 && !renderer.order_errors && !spy.mismatches && !spy.overlaps);
@@ -422,9 +434,9 @@ static void check_read_ahead(void) {
     CHECK(paced_fields(3) && !renderer.order_errors);
     /* It goes back by itself once the core fits, and not before some seconds
      * of that. */
-    spy.delay_us=0;spy.cost_ms=.9*period_ms;CHECK(paced_fields(400) && wii_remix_pending());
-    int until=0;while(wii_remix_pending() && until<1000){CHECK(paced_field());++until;}
-    CHECK(until<1000 && !wii_remix_pending() && paced_fields(5) && !wii_remix_pending() && renderer.last_out==renderer.tag);
+    spy.delay_us=0;spy.cost_ms=.4*period_ms;CHECK(paced_fields(400) && wii_remix_pending());
+    int until=0;while(wii_remix_pending() && until<2000){CHECK(paced_field());++until;}
+    CHECK(until<2000 && !wii_remix_pending() && paced_fields(5) && !wii_remix_pending() && renderer.last_out==renderer.tag);
     CHECK(!renderer.order_errors && !spy.mismatches && !spy.overlaps && renderer.most_waiting==2);
     /* Nothing paces the game: every picture in its own field again. */
     CHECK(go_ahead() && wii_remix_pending());machine.pacing.period_seconds=0;

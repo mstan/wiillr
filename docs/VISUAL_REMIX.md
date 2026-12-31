@@ -108,15 +108,16 @@ commits nothing, so no remix runs there.
   thread waits for the read. The core then works on a thread of its own while the
   game goes on. The picture is presented as soon as the core is done, at the
   latest before the next field.
-- When that keeps making the game late (a quarter of the pictures in three
-  blocks of 60 running), the adapter reads ahead: the renderer begins to read the
+- When the game keeps being late (a quarter of the pictures in three blocks of
+  60 running) while reading, remixing and presenting one takes more than 60% of a
+  field, the adapter reads ahead: the renderer begins to read the
   next picture, with its own depth and mask, while the core still works on the
   last one. Each picture is then presented right after the next one was begun, about one field
   later than its own scanout, and the core has a whole field for it. At most one
   picture waits for the core. If the core falls further behind, the game waits,
   so a picture is never later than the second field after its scanout. The
   adapter goes back after ten blocks running in which reading, remixing and
-  presenting together took less than 93% of a field, and asks for twice as many
+  presenting together took less than half of a field, and asks for twice as many
   after each return. Without pacing nothing is read ahead.
 - No picture is skipped or shown out of order, except those dropped when a state
   is restored, the package is switched off or the session ends.

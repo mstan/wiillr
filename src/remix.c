@@ -54,6 +54,7 @@ static unsigned next_view;
 /* Whether pictures are read ahead of the core: then each is shown one field
  * later than it could be at best, and the core has that field too. Decided in
  * blocks of pictures, with a wide gap between going ahead and going back. */
+static const double PACE_HEAVY=.6,PACE_LIGHT=.5; /* of a field, for one picture */
 enum {PACE_BLOCK=60,PACE_LATE=PACE_BLOCK/4,PACE_LATE_BLOCKS=3,PACE_CALM_BLOCKS=10};
 static struct {
     bool ahead;
@@ -321,7 +322,9 @@ static bool present_all(void) {
 }
 static void next_block(void){pace.count=pace.late=0;pace.cost=0;}
 /* Go ahead when a quarter of the pictures made the game late, three blocks running.
- * Go back when for some seconds a picture would have fit in its own field, and
+ * The game needs its own part of the field, so a picture need not fill it to make
+ * the game late. A light one is not blamed: reading ahead would only delay it.
+ * Go back when for some seconds the pictures were light, and
  * ask for twice as long the next time, so that a borderline load stays put. */
 static void judge_pace(double period_seconds) {
     const double now=wii_remix_worker_clock(),passed=now-pace.field,period=period_seconds*1000.;
@@ -330,8 +333,7 @@ static void judge_pace(double period_seconds) {
         pace.period=period;
         pace.late_blocks=pace.calm_blocks=0;next_block();return;
     }
-    /* Late, with a picture that took all of the field. */
-    if(!pace.ahead && passed>period*1.1 && pace.last>period)++pace.late;
+    if(!pace.ahead && passed>period*1.1 && pace.last>period*PACE_HEAVY)++pace.late;
     if(period<=0 || pace.count<PACE_BLOCK)return;
     if(!pace.ahead) {
         pace.late_blocks=pace.late>=PACE_LATE?pace.late_blocks+1:0;
@@ -340,7 +342,7 @@ static void judge_pace(double period_seconds) {
             pace.calm_needed=pace.calm_needed?pace.calm_needed*2:PACE_CALM_BLOCKS;
         }
     }else {
-        pace.calm_blocks=pace.cost<period*.93*pace.count?pace.calm_blocks+1:0;
+        pace.calm_blocks=pace.cost<period*PACE_LIGHT*pace.count?pace.calm_blocks+1:0;
         pace.leaving=pace.calm_blocks>=pace.calm_needed;
     }
     next_block();
