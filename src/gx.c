@@ -88,9 +88,6 @@ void wii_gx_interpolation_stats(const WiiGx* g,GcWiiNativeInterpolationStats* st
 }
 #endif
 static const WiiGx* wide_console;
-#if WIILLR_VISUAL_REMIX
-static const WiiGx* aspect_owner; /* a session that set its own display aspect */
-#endif
 static const WiiGx* calibrated_console;
 static unsigned camera_width,camera_height,camera_center_y;
 static bool camera_absolute;
@@ -166,9 +163,6 @@ static bool apply_fit(WiiGx* gx) {
     const float ratio=(gx==wide_console?16.f/9.f:4.f/3.f)*(float)h/(float)w;
     const float x=ratio<1.f?ratio:1.f,y=ratio>1.f?1.f/ratio:1.f;
     if(!display || !fit || !fit(x,y) || !display->set_aspect(w,h))return false;
-#if WIILLR_VISUAL_REMIX
-    aspect_owner=gx;
-#endif
     fit_view.x=x;fit_view.y=y;fit_view.pending=false;return true;
 }
 static uint16_t unframe(uint16_t pixel,float fraction) {
@@ -185,9 +179,6 @@ bool wii_gx_console_view(WiiGx* gx,bool wide,unsigned ir_width,unsigned ir_heigh
     typedef int (*FrameProjection)(float,float);
     const FrameProjection frame=(FrameProjection)wii_gx_extension(gx,"gc_wii_native_gx_frame_projection");
     if(!frame || !frame(WIILLR_FRAME_PROJECTION))return false;
-#endif
-#if WIILLR_VISUAL_REMIX
-    aspect_owner=gx;
 #endif
     wide_console=wide?gx:NULL;
     calibrated_console=ir_width && ir_height?gx:NULL;
@@ -422,8 +413,8 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
     g->presentation=presentation_get?presentation_get(GC_WII_NATIVE_PRESENTATION_ABI):NULL;
     if(!g->presentation && presentation_get)g->presentation=presentation_get(1);
 #if WIILLR_VISUAL_REMIX
-    /* The margins a title draws beside the scanout are part of its picture. */
-    g->presentation=wii_remix_watch_presentation(g->presentation);
+    const GcWiiNativePictureGetApi picture_get=(GcWiiNativePictureGetApi)wii_gx_extension(g,"gc_wii_native_picture_get_api");
+    g->presentation=wii_remix_attach(g->presentation,picture_get?picture_get(GC_WII_NATIVE_PICTURE_ABI):NULL);
 #endif
 #ifdef _WIN32
     GcWiiNativeResolutionGetApi resolution_get=(GcWiiNativeResolutionGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_resolution_get_api");
@@ -492,31 +483,23 @@ bool wii_gx_tick(WiiGx* g) {
             const int resident=wii_gx_output_present(g,address,width,height,stride);
             if(resident<0)return false;
             const u8* shown=range.bytes;u32 shown_stride=stride;
+            bool presented=resident!=0;
 #if WIILLR_VISUAL_REMIX
-            const GcWiiNativeDisplayApi* display=NULL;
-            /* An enabled remix package works on the finished scanout. Guest
+            /* An enabled remix package works on the finished picture. Guest
              * memory is only read; one null check when no package is enabled. */
             if(wii_remix_active()) {
                 if(resident)wii_remix_note_resident();
                 else {
-                    u32 view_width=width;
-                    const u8* remixed=wii_remix_scanout(range.bytes,width,height,stride,address,&view_width);
-                    if(remixed){shown=remixed;shown_stride=width*2u;}
-                    /* A picture with margins fills one scanout and is shown at
-                     * its own shape, unless the title already set the shape. */
-                    if(remixed && view_width!=width && aspect_owner!=g) {
-                        const GcWiiNativeDisplayGetApi get=(GcWiiNativeDisplayGetApi)
-                            wii_gx_extension(g,"gc_wii_native_display_get_api");
-                        display=get?get(GC_WII_NATIVE_DISPLAY_ABI):NULL;
-                        if(display && !display->set_aspect(view_width,height))display=NULL;
-                    }
+                    u32 raster_width=0,raster_height=0;
+                    const bool enhanced=g->resolution && g->resolution->raster_size &&
+                        g->resolution->raster_size(&raster_width,&raster_height) && raster_width>640;
+                    const WiiRemixResult result=wii_remix_scanout(range.bytes,width,height,stride,address,enhanced,&shown);
+                    if(result==WII_REMIX_REPLACED)shown_stride=width*2u;
+                    presented=result==WII_REMIX_PRESENTED;
                 }
             }
 #endif
-            if(!resident && !g->api->present(shown,width,height,shown_stride))return false;
-#if WIILLR_VISUAL_REMIX
-            if(display)(void)display->set_aspect(0,0);
-#endif
+            if(!presented && !g->api->present(shown,width,height,shown_stride))return false;
             g->scanout_address=address;g->scanout_width=width;g->scanout_height=height;g->scanout_stride=stride;
         }
     }
@@ -611,8 +594,7 @@ void wii_gx_stop(WiiGx* g) {
 #endif
     if(g==fit_view.owner)memset(&fit_view,0,sizeof fit_view);
 #if WIILLR_VISUAL_REMIX
-    if(g==aspect_owner)aspect_owner=NULL;
-    wii_remix_watch_presentation(NULL);
+    wii_remix_attach(NULL,NULL);
 #endif
     if(g==wide_console)wide_console=NULL;
     if(g==calibrated_console)calibrated_console=NULL;

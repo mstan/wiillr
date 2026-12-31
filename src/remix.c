@@ -24,65 +24,69 @@ static struct {
     /* The core may keep `frame` as its output until the next frame, so the
      * buffers are released only after the context is destroyed. */
     uint32_t* frame; /* the picture given to the core, which may change it */
-    uint32_t* base;  /* the same picture as decoded, to find changed pixels */
-    uint8_t* shown;  /* packed YUY2 returned to the caller */
-    size_t pixel_capacity,shown_capacity;
-    bool resident_noted,size_noted;
+    uint32_t* base;  /* the scanout as decoded, to find changed pixels */
+    float* flat;     /* depth 0 everywhere: a picture without 3D */
+    uint8_t* yuy2;   /* packed YUY2 returned to the caller */
+    size_t frame_capacity,base_capacity,flat_capacity,yuy2_capacity;
+    bool capturing,resident_noted,size_noted,enhanced_noted;
 } remix;
 
-/* The view a title drew for one display buffer: the original picture's width
- * (stock_width) in the middle, margins at both sides. */
-typedef struct {
-    uint32_t address,width,height,stock_width,tint;
-    uint8_t* rgba;
-    size_t capacity;
-} Margins;
-static Margins margins[4]; /* one for each display buffer in use */
-static unsigned next_margins;
+/* The renderer's picture extension, or NULL: then the scanout bytes are all
+ * there is, and which display buffers have title margins is kept instead. */
+static const GcWiiNativePictureApi* picture;
+static struct {uint32_t address;bool used,margins;} views[4]; /* display buffers */
+static unsigned next_view;
 static const GcWiiNativePresentationApi* service;
 static GcWiiNativePresentationApi watched;
 
 static void release_buffers(void) {
-    free(remix.frame);free(remix.base);free(remix.shown);
-    remix.frame=remix.base=NULL;remix.shown=NULL;
-    remix.pixel_capacity=remix.shown_capacity=0;
+    free(remix.frame);free(remix.base);free(remix.flat);free(remix.yuy2);
+    remix.frame=remix.base=NULL;remix.flat=NULL;remix.yuy2=NULL;
+    remix.frame_capacity=remix.base_capacity=remix.flat_capacity=remix.yuy2_capacity=0;
 }
-static void release_margins(void) {
-    for(size_t n=0;n<sizeof margins/sizeof *margins;++n)free(margins[n].rgba);
-    memset(margins,0,sizeof margins);next_margins=0;
+static void drop_context(void) {
+    /* Destroy the context BEFORE any host buffer it may still borrow. */
+    RrmxContext* context=remix.context;
+    remix.context=NULL;
+    if(context)rrmx_api_destroy(context);
+    release_buffers();
+    if(remix.capturing && picture)picture->set_capture(0);
+    remix.capturing=false;
+    memset(views,0,sizeof views);next_view=0;
 }
-static void keep_margins(uint32_t address,const GcWiiNativePresentationFrame* view,uint32_t tint) {
-    const size_t count=sizeof margins/sizeof *margins;
+static void note_view(uint32_t address,bool margins) {
+    const unsigned count=sizeof views/sizeof *views;
     address&=0x1fffffffu;
-    Margins* slot=NULL;
-    for(size_t n=0;n<count && !slot;++n)if(margins[n].rgba && margins[n].address==address)slot=margins+n;
-    if(!view){if(slot)slot->width=0;return;}
-    if(!slot){slot=margins+next_margins;next_margins=(next_margins+1)%count;}
-    slot->width=0;
-    if(view->bytes>slot->capacity) {
-        uint8_t* rgba=realloc(slot->rgba,view->bytes);
-        if(!rgba)return;
-        slot->rgba=rgba;slot->capacity=view->bytes;
+    unsigned n=0;
+    while(n<count && !(views[n].used && views[n].address==address))++n;
+    if(n==count) {
+        if(!margins)return;
+        n=next_view;next_view=(next_view+1)%count;
     }
-    memcpy(slot->rgba,view->rgba,view->bytes);
-    slot->address=address;slot->height=view->height;slot->stock_width=view->stock_width;
-    slot->tint=tint;slot->width=view->width;
+    views[n].address=address;views[n].used=true;views[n].margins=margins;
 }
-/* The service checks the view; only one it accepted is kept. */
+static bool has_margins(uint32_t address) {
+    for(unsigned n=0;n<sizeof views/sizeof *views;++n)
+        if(views[n].used && views[n].address==(address&0x1fffffffu))return views[n].margins;
+    return false;
+}
+/* The service checks the view; only one it accepted counts. */
 static int watch_frame(uint32_t address,const GcWiiNativePresentationFrame* view) {
     const int accepted=service->set_frame(address,view);
-    if(accepted && remix.context)keep_margins(address,view,0xffffffffu);
+    if(accepted && remix.context)note_view(address,view!=NULL);
     return accepted;
 }
 static int watch_filtered_frame(uint32_t address,const GcWiiNativePresentationFrame* view,uint32_t tint) {
     const int accepted=service->set_filtered_frame(address,view,tint);
-    if(accepted && remix.context)keep_margins(address,view,tint);
+    if(accepted && remix.context)note_view(address,view!=NULL);
     return accepted;
 }
-const GcWiiNativePresentationApi* wii_remix_watch_presentation(const GcWiiNativePresentationApi* api) {
-    release_margins();
-    service=api;
-    if(!api)return NULL;
+const GcWiiNativePresentationApi* wii_remix_attach(const GcWiiNativePresentationApi* api,
+                                                   const GcWiiNativePictureApi* pictures) {
+    remix.capturing=false;
+    memset(views,0,sizeof views);next_view=0;
+    service=api;picture=pictures;
+    if(!api || pictures)return api;
     /* An ABI 1 table ends before set_filtered_frame. */
     const bool filtered=api->abi>=2u;
     memset(&watched,0,sizeof watched);
@@ -91,21 +95,11 @@ const GcWiiNativePresentationApi* wii_remix_watch_presentation(const GcWiiNative
     if(filtered && api->set_filtered_frame)watched.set_filtered_frame=watch_filtered_frame;
     return &watched;
 }
-static bool reserve(uint32_t width,uint32_t height) {
-    const size_t pixels=(size_t)width*height;
-    if(pixels>remix.pixel_capacity) {
-        uint32_t* frame=realloc(remix.frame,pixels*sizeof *frame);
-        if(frame)remix.frame=frame;
-        uint32_t* base=realloc(remix.base,pixels*sizeof *base);
-        if(base)remix.base=base;
-        if(!frame || !base)return false;
-        remix.pixel_capacity=pixels;
-    }
-    if(pixels*2>remix.shown_capacity) {
-        uint8_t* shown=realloc(remix.shown,pixels*2);
-        if(!shown)return false;
-        remix.shown=shown;remix.shown_capacity=pixels*2;
-    }
+static bool reserve(void** buffer,size_t* capacity,size_t bytes) {
+    if(bytes<=*capacity)return true;
+    void* grown=realloc(*buffer,bytes);
+    if(!grown)return false;
+    *buffer=grown;*capacity=bytes;
     return true;
 }
 
@@ -166,84 +160,111 @@ static void encode_pair(uint32_t left,uint32_t right,uint8_t out[4]) {
     out[2]=(uint8_t)(((66*r1+129*g1+25*b1+128)>>8)+16);
     out[3]=(uint8_t)(((112*r-94*g-18*b+128)>>8)+128);
 }
-/* One scanout pixel: the mean of the columns first..last of `scale` rows. */
-static uint32_t sample(const uint32_t* pixels,size_t stride,unsigned scale,
-                       uint32_t first,uint32_t last,uint32_t y) {
-    if(scale==1 && first==last)return pixels[(size_t)y*stride+first]&0xffffffu;
+/* One scanout pixel: the mean of its scale by scale block. */
+static uint32_t sample(const uint32_t* pixels,size_t stride,unsigned scale,uint32_t x,uint32_t y) {
+    if(scale==1)return pixels[(size_t)y*stride+x]&0xffffffu;
     uint32_t r=0,g=0,b=0;
     for(unsigned row=0;row<scale;++row) {
-        const uint32_t* in=pixels+((size_t)y*scale+row)*stride;
-        for(uint32_t column=first;column<=last;++column) {
+        const uint32_t* in=pixels+((size_t)y*scale+row)*stride+(size_t)x*scale;
+        for(unsigned column=0;column<scale;++column) {
             r+=in[column]>>16&255;g+=in[column]>>8&255;b+=in[column]&255;
         }
     }
-    const uint32_t count=scale*(last-first+1),half=count/2;
+    const uint32_t count=scale*scale,half=count/2;
     return (r+half)/count<<16|(g+half)/count<<8|(b+half)/count;
 }
-/* The same for a view wider than the scanout: x covers a share of `wide`
- * columns, and a column on the edge counts for the part that is covered. */
-static uint32_t squeeze(const uint32_t* pixels,size_t stride,unsigned scale,
-                        uint32_t wide,uint32_t width,uint32_t x,uint32_t y) {
-    const uint64_t begin=(uint64_t)x*wide,end=begin+wide; /* in 1/width columns */
-    uint64_t r=0,g=0,b=0;
-    for(uint64_t column=begin/width;column*width<end;++column) {
-        const uint64_t low=column*width>begin?column*width:begin;
-        const uint64_t high=(column+1)*width<end?(column+1)*width:end;
-        for(unsigned row=0;row<scale;++row) {
-            const uint32_t pixel=pixels[((size_t)y*scale+row)*stride+column];
-            r+=(high-low)*(pixel>>16&255);g+=(high-low)*(pixel>>8&255);b+=(high-low)*(pixel&255);
+typedef struct {
+    uint32_t width,height;
+    const float* depth;      /* width*height, or NULL for a picture without 3D */
+    const uint32_t* overlay; /* width*height, or NULL */
+} Input;
+/* Hand remix.frame to the core. Returns its picture and size, or NULL to show
+ * the normal one: nothing changed, a shape that does not fit, or no device. */
+static const uint32_t* run_core(const Input* in,uint32_t* out_width,uint32_t* out_height) {
+    RrmxContext* context=remix.context;
+    const size_t pixels=(size_t)in->width*in->height;
+    if(!in->depth && pixels*sizeof *remix.flat>remix.flat_capacity) {
+        if(!reserve((void**)&remix.flat,&remix.flat_capacity,pixels*sizeof *remix.flat))return NULL;
+        memset(remix.flat,0,remix.flat_capacity);
+    }
+    /* Everything here belongs to this picture, so nothing stale is kept. */
+    RrmxFrame3D meta;
+    memset(&meta,0,sizeof meta);
+    meta.width=(int)in->width;meta.height=(int)in->height;
+    meta.depth_01=in->depth?in->depth:remix.flat;
+    meta.depth_stride_floats=in->width;
+    meta.hud_mask_argb=in->overlay;
+    rrmx_api_submit_frame_3d(context,&meta);
+    if(!rrmx_api_on_frame_argb(context,remix.frame,in->width,(int)in->width,(int)in->height)) {
+        const char* backend=rrmx_api_active_backend_name(context);
+        if(backend && !strcmp(backend,"none")) {
+            /* The GPU device is gone. Drop the remix and keep presenting. */
+            drop_context();
+            fprintf(stderr,"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
         }
+        return NULL;
     }
-    const uint64_t count=(uint64_t)wide*scale,half=count/2;
-    return (uint32_t)((r+half)/count<<16|(g+half)/count<<8|(b+half)/count);
-}
-static const Margins* margins_for(uint32_t address,uint32_t width,uint32_t* view_width) {
-    address&=0x1fffffffu;
-    for(size_t n=0;n<sizeof margins/sizeof *margins;++n) {
-        const Margins* m=margins+n;
-        if(!m->width || m->address!=address)continue;
-        /* The renderer's own size for this view. */
-        const uint32_t wide=((uint32_t)((uint64_t)width*m->width/m->stock_width)+1u)&~1u;
-        if(wide<=width || wide>4096)return NULL;
-        *view_width=wide;return m;
+    const uint32_t* output=NULL;
+    int width=0,height=0;
+    if(!rrmx_api_get_output_frame_argb(context,&output,&width,&height,NULL) || !output ||
+       width<=0 || height<=0 || width>RECOMP_REMIX_MAX_OUTPUT_DIM || height>RECOMP_REMIX_MAX_OUTPUT_DIM) {
+        *out_width=in->width;*out_height=in->height;
+        return remix.frame; /* The core changed the base frame in place. */
     }
-    return NULL;
-}
-/* Margin pixels are looked up as the renderer does it: nearest, with the
- * title's tint, and black where the title drew nothing. */
-static void fill_margins(const Margins* m,uint32_t* out,uint32_t wide,uint32_t width,uint32_t height) {
-    const uint32_t left=(wide-width)/2;
-    const uint32_t tint[3]={m->tint&255,m->tint>>8&255,m->tint>>16&255};
-    for(uint32_t y=0;y<height;++y) {
-        const uint8_t* row=m->rgba+(size_t)(y*m->height/height)*m->width*4u;
-        for(uint32_t x=0;x<wide;++x) {
-            if(x==left)x+=width; /* the scanout itself */
-            if(x>=wide)break;
-            const int64_t at=2*((int64_t)x-left)+1; /* half pixels from the scanout */
-            const int64_t scaled=at*m->stock_width,unit=2*(int64_t)width;
-            int64_t column=(scaled>=0?scaled/unit:-((-scaled+unit-1)/unit))+(m->width-m->stock_width)/2;
-            if(column<0)column=0;
-            if(column>=m->width)column=m->width-1;
-            const uint8_t* p=row+column*4;
-            uint32_t color=0;
-            if(p[3])color=(p[0]*tint[0]+127)/255<<16|(p[1]*tint[1]+127)/255<<8|(p[2]*tint[2]+127)/255;
-            out[(size_t)y*wide+x]=0xff000000u|color;
+    if((uint64_t)width*in->height!=(uint64_t)height*in->width) {
+        if(!remix.size_noted) {
+            remix.size_noted=true;
+            fprintf(stderr,"[wiillr_remix] A %dx%d remix picture does not have the shape of the %ux%u "
+                           "original. Showing the normal picture.\n",width,height,in->width,in->height);
         }
+        return NULL;
     }
+    *out_width=(uint32_t)width;*out_height=(uint32_t)height;
+    return output;
+}
+/* The whole picture the renderer is about to show, at its own size. */
+static WiiRemixResult remix_picture(const uint8_t* yuy2,uint32_t width,uint32_t height,
+                                    uint32_t stride,uint32_t address) {
+    /* Depth belongs to display copies made from here on. */
+    if(!remix.capturing)remix.capturing=picture->set_capture(1)!=0;
+    GcWiiNativePicture shown;
+    memset(&shown,0,sizeof shown);
+    if(!picture->read(address,yuy2,width,height,stride,&shown) || !shown.argb || !shown.width || !shown.height)
+        return WII_REMIX_NORMAL;
+    const size_t bytes=(size_t)shown.width*shown.height*sizeof *remix.frame;
+    if(!reserve((void**)&remix.frame,&remix.frame_capacity,bytes))return WII_REMIX_NORMAL;
+    memcpy(remix.frame,shown.argb,bytes);
+    const bool scene=(shown.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0 && shown.depth;
+    const Input in={shown.width,shown.height,scene?shown.depth:NULL,scene?shown.overlay:NULL};
+    uint32_t out_width=0,out_height=0;
+    const uint32_t* output=run_core(&in,&out_width,&out_height);
+    if(!output || !picture->present(output,out_width,out_height,out_width))return WII_REMIX_NORMAL;
+    return WII_REMIX_PRESENTED;
 }
 
-const uint8_t* wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,
-                                 uint32_t stride,uint32_t xfb_address,uint32_t* view_width) {
-    RrmxContext* context=remix.context;
-    if(!context)return NULL;
-    uint32_t wide=width;
-    if(!yuy2 || !width || !height || (width&1u) || width>1024 || height>1024 || stride<width*2u)return NULL;
-    const Margins* sides=margins_for(xfb_address,width,&wide);
-    if(!reserve(wide,height))return NULL;
-    const uint32_t left=(wide-width)/2;
+WiiRemixResult wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride,
+                                 uint32_t xfb_address,bool enhanced,const uint8_t** replacement) {
+    if(!remix.context)return WII_REMIX_NORMAL;
+    if(!yuy2 || !width || !height || (width&1u) || width>1024 || height>1024 || stride<width*2u)
+        return WII_REMIX_NORMAL;
+    if(picture)return remix_picture(yuy2,width,height,stride,xfb_address);
+    /* Only the console-size bytes are in reach. Never trade a better picture
+     * for a remixed one of a lower resolution. */
+    if(enhanced || has_margins(xfb_address)) {
+        if(!remix.enhanced_noted) {
+            remix.enhanced_noted=true;
+            fprintf(stderr,"[wiillr_remix] This graphics service cannot remix a widescreen or higher "
+                           "resolution picture. Showing it unremixed.\n");
+        }
+        return WII_REMIX_NORMAL;
+    }
+    const size_t pixels=(size_t)width*height;
+    if(!reserve((void**)&remix.frame,&remix.frame_capacity,pixels*sizeof *remix.frame) ||
+       !reserve((void**)&remix.base,&remix.base_capacity,pixels*sizeof *remix.base) ||
+       !reserve((void**)&remix.yuy2,&remix.yuy2_capacity,pixels*2))return WII_REMIX_NORMAL;
     for(uint32_t y=0;y<height;++y) {
         const uint8_t* row=yuy2+(size_t)y*stride;
-        uint32_t* out=remix.base+(size_t)y*wide+left;
+        uint32_t* out=remix.base+(size_t)y*width;
         for(uint32_t x=0;x<width;x+=2) {
             u8 even[3],odd[3];
             gcn_yuy2_pair_to_rgb(row+x*2u,even,odd);
@@ -251,65 +272,37 @@ const uint8_t* wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t hei
             out[x+1]=0xff000000u|(uint32_t)odd[0]<<16|(uint32_t)odd[1]<<8|odd[2];
         }
     }
-    if(sides)fill_margins(sides,remix.base,wide,width,height);
-    memcpy(remix.frame,remix.base,(size_t)wide*height*sizeof *remix.frame);
-    /* Frame only: the size and an empty draw list, so nothing stale is kept. */
-    RrmxFrame3D meta;
-    memset(&meta,0,sizeof meta);
-    meta.width=(int)wide;meta.height=(int)height;
-    rrmx_api_submit_frame_3d(context,&meta);
-    if(!rrmx_api_on_frame_argb(context,remix.frame,wide,(int)wide,(int)height)) {
-        const char* backend=rrmx_api_active_backend_name(context);
-        if(backend && !strcmp(backend,"none")) {
-            /* The GPU device is gone. Drop the remix and keep presenting. */
-            remix.context=NULL;
-            rrmx_api_destroy(context);
-            release_buffers();release_margins();
-            fprintf(stderr,"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
+    memcpy(remix.frame,remix.base,pixels*sizeof *remix.frame);
+    const Input in={width,height,NULL,NULL};
+    uint32_t out_width=0,out_height=0;
+    const uint32_t* output=run_core(&in,&out_width,&out_height);
+    if(!output)return WII_REMIX_NORMAL;
+    if(out_width%width) {
+        if(!remix.size_noted) {
+            remix.size_noted=true;
+            fprintf(stderr,"[wiillr_remix] A %ux%u remix picture does not fit the %ux%u scanout. "
+                           "Showing the normal picture.\n",out_width,out_height,width,height);
         }
-        return NULL;
+        return WII_REMIX_NORMAL;
     }
-    const uint32_t* pixels=NULL;
-    int out_width=0,out_height=0;
-    unsigned scale=1;
-    size_t out_stride=wide;
-    if(rrmx_api_get_output_frame_argb(context,&pixels,&out_width,&out_height,NULL) && pixels &&
-       out_width>0 && out_height>0 && out_width<=RECOMP_REMIX_MAX_OUTPUT_DIM &&
-       out_height<=RECOMP_REMIX_MAX_OUTPUT_DIM) {
-        /* The renderer takes a console-size scanout. A picture that is a whole
-         * number of times larger is averaged down to it. */
-        const uint32_t w=(uint32_t)out_width,h=(uint32_t)out_height;
-        if(w%wide || h%height || w/wide!=h/height) {
-            if(!remix.size_noted) {
-                remix.size_noted=true;
-                fprintf(stderr,"[wiillr_remix] A %dx%d remix picture does not fit the %ux%u "
-                               "scanout. Showing the normal picture.\n",out_width,out_height,wide,height);
-            }
-            return NULL;
-        }
-        scale=w/wide;out_stride=w;
-    } else pixels=remix.frame; /* The core changed the base frame in place. */
+    /* This service takes a console-size scanout. A picture that is a whole
+     * number of times larger is averaged down to it. */
+    const unsigned scale=out_width/width;
     for(uint32_t y=0;y<height;++y) {
-        uint8_t* out=remix.shown+(size_t)y*width*2u;
-        if(wide!=width) {
-            for(uint32_t x=0;x<width;x+=2)
-                encode_pair(squeeze(pixels,out_stride,scale,wide*scale,width,x,y),
-                            squeeze(pixels,out_stride,scale,wide*scale,width,x+1,y),out+x*2u);
-            continue;
-        }
+        uint8_t* out=remix.yuy2+(size_t)y*width*2u;
         const uint8_t* original=yuy2+(size_t)y*stride;
         const uint32_t* base=remix.base+(size_t)y*width;
         for(uint32_t x=0;x<width;x+=2) {
-            const uint32_t even=sample(pixels,out_stride,scale,x*scale,x*scale+scale-1,y);
-            const uint32_t odd=sample(pixels,out_stride,scale,(x+1)*scale,(x+1)*scale+scale-1,y);
+            const uint32_t even=sample(output,out_width,scale,x,y);
+            const uint32_t odd=sample(output,out_width,scale,x+1,y);
             /* A pair the core left alone keeps its original bytes exactly. */
             if(even==(base[x]&0xffffffu) && odd==(base[x+1]&0xffffffu))
                 memcpy(out+x*2u,original+x*2u,4);
             else encode_pair(even,odd,out+x*2u);
         }
     }
-    if(view_width)*view_width=wide;
-    return remix.shown;
+    *replacement=remix.yuy2;
+    return WII_REMIX_REPLACED;
 }
 
 const char* wii_remix_format_build_version(const char* base,char* out,size_t capacity) {
@@ -323,10 +316,6 @@ const char* wii_remix_format_build_version(const char* base,char* out,size_t cap
 }
 
 void wii_remix_shutdown(void) {
-    /* Destroy the context BEFORE any host buffer it may still borrow. */
-    RrmxContext* context=remix.context;
-    remix.context=NULL;
-    if(context)rrmx_api_destroy(context);
-    release_buffers();release_margins();
-    remix.resident_noted=remix.size_noted=false;
+    drop_context();
+    remix.resident_noted=remix.size_noted=remix.enhanced_noted=false;
 }

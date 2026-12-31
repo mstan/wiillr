@@ -40,6 +40,8 @@ static struct {
     RrmxCreateDesc desc;
     char engine[32],platform[32],game[64],root[256],entry[32];
     RrmxFrame3D meta;
+    float depth[MAX_PIXELS];
+    uint32_t mask[MAX_PIXELS];
     int width,height;
     size_t stride;
     uint32_t input[MAX_PIXELS],output[MAX_PIXELS*4];
@@ -69,6 +71,12 @@ void rrmx_api_submit_layers_2d(RrmxContext* c,const RrmxLayer2D* l,size_t n){(vo
 void rrmx_api_submit_sprites_2d(RrmxContext* c,const RrmxSprite2D* s,size_t n){(void)c;(void)s;(void)n;++spy.lists_2d;}
 void rrmx_api_submit_frame_3d(RrmxContext* context,const RrmxFrame3D* frame) {
     (void)context;++spy.metas;spy.meta=*frame;spy.meta_pending=true;
+    /* Borrowed for this call only, so take the planes now. */
+    const size_t count=(size_t)frame->width*frame->height;
+    if(count>MAX_PIXELS)return;
+    if(frame->depth_01)for(int y=0;y<frame->height;++y)
+        memcpy(spy.depth+(size_t)y*frame->width,frame->depth_01+(size_t)y*frame->depth_stride_floats,(size_t)frame->width*sizeof(float));
+    if(frame->hud_mask_argb)memcpy(spy.mask,frame->hud_mask_argb,count*sizeof(uint32_t));
 }
 /* The color a changed pixel is given. */
 /* A block of whole pairs that share a color, and one lone pixel. */
@@ -139,6 +147,37 @@ static int set_filtered_frame(u32 address,const GcWiiNativePresentationFrame* vi
     ++shown.filtered;shown.view=view;shown.view_address=address;shown.view_tint=tint;return !shown.refuse;
 }
 
+/* The optional picture extension, with a picture of its own size. */
+static struct {
+    unsigned captures,reads,presents;
+    u32 capture,address,width,height,flags;
+    const u8* bytes;
+    uint32_t argb[MAX_PIXELS],overlay[MAX_PIXELS],output[MAX_PIXELS*4];
+    float depth[MAX_PIXELS];
+    bool with_overlay,refuse_read,refuse_present;
+    u32 out_width,out_height,out_stride;
+} renderer;
+static int set_capture(u32 enabled){++renderer.captures;renderer.capture=enabled;return 1;}
+static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 stride,GcWiiNativePicture* out) {
+    (void)width;(void)height;(void)stride;
+    ++renderer.reads;renderer.address=address;renderer.bytes=bytes;
+    if(renderer.refuse_read)return 0;
+    const bool scene=(renderer.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0;
+    *out=(GcWiiNativePicture){renderer.width,renderer.height,renderer.flags,renderer.argb,
+        scene?renderer.depth:NULL,scene && renderer.with_overlay?renderer.overlay:NULL};
+    return 1;
+}
+static int present_picture(const uint32_t* argb,u32 width,u32 height,u32 stride) {
+    ++renderer.presents;
+    if(renderer.refuse_present)return 0;
+    renderer.out_width=width;renderer.out_height=height;renderer.out_stride=stride;
+    for(u32 y=0;y<height;++y)memcpy(renderer.output+(size_t)y*width,argb+(size_t)y*stride,width*sizeof *argb);
+    return 1;
+}
+static const GcWiiNativePictureApi pictures={GC_WII_NATIVE_PICTURE_ABI,set_capture,read_picture,present_picture};
+static u32 raster_scale=1;
+static int raster_size(u32* width,u32* height){*width=640*raster_scale;*height=528*raster_scale;return 1;}
+
 /* ---- scanout ----------------------------------------------------------- */
 enum {XFB=0x00100000};
 static CPUState cpu;static WiiMachine machine;static WiiGx gx;
@@ -202,6 +241,19 @@ static void check_remixed(void) {
     }
 }
 
+static bool all_flat(void) {
+    for(int n=0;n<spy.meta.width*spy.meta.height;++n)if(spy.depth[n]!=0.f)return false;
+    return true;
+}
+/* The picture the renderer was given: the core's, at full size, exactly. */
+static void check_presented(u32 w,u32 h,u32 scale) {
+    CHECK(renderer.out_width==w*scale && renderer.out_height==h*scale && renderer.out_stride>=w*scale);
+    for(u32 y=0;y<h*scale;++y)for(u32 x=0;x<w*scale;++x) {
+        const u32 sx=x/scale,sy=y/scale;
+        CHECK(renderer.output[y*w*scale+x]==(changed_pixel(sx,sy)?remixed(sx,sy):renderer.argb[sy*w+sx]));
+    }
+}
+
 int main(int argc,char** argv) {
     if(argc!=2 || snprintf(log_path,sizeof log_path,"%s/wii_remix_capture_stderr.txt",argv[1])>=(int)sizeof log_path)return 2;
     if(!freopen(log_path,"w",stderr))return 2;
@@ -209,7 +261,8 @@ int main(int argc,char** argv) {
     static const GcnllrNativeGxApi api={.status=status,.present=present};
     static const GcWiiNativePresentationApi presentation={.abi=GC_WII_NATIVE_PRESENTATION_ABI,
         .set_frame=set_frame,.select_source=select_source,.set_filtered_frame=set_filtered_frame};
-    gx=(WiiGx){.api=&api,.presentation=&presentation,.machine=&machine,.cpu=&cpu,.scripted_input=true};
+    static const GcWiiNativeResolutionApi resolution={.abi=GC_WII_NATIVE_RESOLUTION_ABI,.raster_size=raster_size};
+    gx=(WiiGx){.api=&api,.presentation=&presentation,.resolution=&resolution,.machine=&machine,.cpu=&cpu,.scripted_input=true};
     set_scanout(32,8,96); /* rows carry 32 bytes of padding */
 
     /* No package enabled: the guest bytes go to the renderer as before, the
@@ -234,9 +287,10 @@ int main(int argc,char** argv) {
     CHECK(spy.width==(int)width && spy.height==(int)height && spy.stride==width);
     for(u32 y=0;y<height;++y)for(u32 x=0;x<width;++x)
         CHECK(spy.input[y*width+x]==decoded(cpu.ram+XFB,stride,x,y));
-    /* Frame only: the size and nothing else, so no list can go stale. */
+    /* Only the bytes are known here: no list, and a flat picture. */
     CHECK(spy.meta.width==(int)width && spy.meta.height==(int)height && !spy.meta.draws && !spy.meta.draw_count);
-    CHECK(!spy.meta.depth_01 && !spy.meta.depth_stride_floats && !spy.meta.view_matrix_4x4 &&
+    CHECK(spy.meta.depth_01 && spy.meta.depth_stride_floats==width && all_flat());
+    CHECK(!spy.meta.view_matrix_4x4 &&
           !spy.meta.proj_matrix_4x4 && !spy.meta.hud_mask_argb);
     CHECK(guest_untouched() && shown.selects==3);
 
@@ -251,62 +305,87 @@ int main(int argc,char** argv) {
     /* A picture the scanout cannot hold is not shown. One line says so. */
     spy.mode=ODD_SIZE;
     CHECK(scanout() && stock_shown());CHECK(scanout() && stock_shown());
-    CHECK(count_of(stderr_text(),"\n")==1 && count_of(stderr_text(),"does not fit")==1);
+    CHECK(count_of(stderr_text(),"\n")==1 && count_of(stderr_text(),"does not have the shape")==1);
 
-    /* A title that draws margins beside the scanout hands them to the
-     * presentation service. The watched service passes every call on, and the
-     * remix works on the whole wide picture, squeezed into one scanout. */
-    const GcWiiNativePresentationApi* watched=wii_remix_watch_presentation(&presentation);
+    /* Without the picture extension only the console-size bytes are in reach.
+     * A view the player would see wider or sharper than that is left alone. */
+    const GcWiiNativePresentationApi* watched=wii_remix_attach(&presentation,NULL);
     CHECK(watched && watched!=&presentation && watched->abi==presentation.abi);
     CHECK(watched->select_source==presentation.select_source && !watched->read_rgba);
-    enum {VIEW=24,STOCK=16,ROWS=4,WIDE=48}; /* 32 * 24/16 */
-    static u8 rgba[VIEW*ROWS*4];
-    for(u32 n=0;n<VIEW*ROWS;++n) {
-        const u32 column=n%VIEW;
-        rgba[n*4]=(u8)(column*8);rgba[n*4+1]=(u8)(n/VIEW*40);rgba[n*4+2]=200;
-        rgba[n*4+3]=column==0?0:255; /* the outer column is not drawn */
-    }
-    const GcWiiNativePresentationFrame view={rgba,VIEW,ROWS,STOCK,sizeof rgba};
+    static u8 rgba[24*4*4];
+    const GcWiiNativePresentationFrame view={rgba,24,4,16,sizeof rgba};
+    spy.mode=IN_PLACE;
+    unsigned seen=spy.frames;
     CHECK(watched->set_filtered_frame(0x80000000u|XFB,&view,0xff80ffffu)==1);
     CHECK(shown.filtered==1 && shown.view==&view && shown.view_address==(0x80000000u|XFB) && shown.view_tint==0xff80ffffu);
-    u32 view_width=0;
-    spy.mode=IN_PLACE;
-    const u8* wide=wii_remix_scanout(cpu.ram+XFB,width,height,stride,0x80000000u|XFB,&view_width);
-    CHECK(wide && view_width==WIDE && spy.width==WIDE && spy.height==(int)height);
-    CHECK(spy.meta.width==WIDE && spy.meta.height==(int)height);
-    for(u32 y=0;y<height;++y)for(u32 x=0;x<WIDE;++x) {
-        /* 8 margin pixels at each side stand for 4 columns of the view. */
-        uint32_t want=0xff000000u;
-        if(x>=8 && x<8+width)want=decoded(cpu.ram+XFB,stride,x-8,y);
-        else if(x/2)want|=(x/2*8u)<<16|(y/2*40u)<<8|(200u*128u+127u)/255u;
-        CHECK(spy.input[y*WIDE+x]==want);
-    }
-    if(wide)for(u32 y=0;y<height;++y)for(u32 x=0;x<width;x+=2) {
-        /* Luma of the area each shown pixel covers: 1.5 columns. */
-        for(u32 n=0;n<2;++n) {
-            const u32 half=(x+n)*3; /* in half columns */
-            double sum=0;
-            for(u32 k=0;k<3;++k) {
-                const u32 c=(half+k)/2;
-                const uint32_t p=changed_pixel(c,y)?remixed(c,y):spy.input[y*WIDE+c];
-                sum+=(66*(int)(p>>16&255)+129*(int)(p>>8&255)+25*(int)(p&255))/256.0+16;
-            }
-            CHECK(abs((int)wide[y*width*2u+(x+n)*2u]-(int)(sum/3+0.5))<=1);
-        }
-    }
-    /* Only the buffer the margins were drawn for has them. */
-    CHECK(wii_remix_scanout(cpu.ram+XFB,width,height,stride,XFB+0x100000u,&view_width) &&
-          view_width==width && spy.width==(int)width);
-    /* The title's stock view, a refused view and a gone service have none. */
+    CHECK(scanout() && stock_shown() && scanout() && stock_shown() && spy.frames==seen);
+    CHECK(count_of(stderr_text(),"\n")==2 && count_of(stderr_text(),"Showing it unremixed")==1);
+    /* The title's stock view, a refused view and another buffer have none. */
     CHECK(watched->set_frame(XFB,NULL)==1 && shown.frames==1);
-    CHECK(wii_remix_scanout(cpu.ram+XFB,width,height,stride,XFB,&view_width) && view_width==width);
+    CHECK(scanout() && spy.frames==++seen);check_remixed();
     shown.refuse=true;CHECK(watched->set_frame(XFB,&view)==0);shown.refuse=false;
-    CHECK(wii_remix_scanout(cpu.ram+XFB,width,height,stride,XFB,&view_width) && view_width==width);
-    CHECK(watched->set_frame(XFB,&view)==1);
-    CHECK(wii_remix_scanout(cpu.ram+XFB,width,height,stride,XFB,&view_width) && view_width==WIDE);
-    CHECK(!wii_remix_watch_presentation(NULL));
-    CHECK(wii_remix_scanout(cpu.ram+XFB,width,height,stride,XFB,&view_width) && view_width==width);
-    CHECK(guest_untouched() && count_of(stderr_text(),"\n")==1);
+    CHECK(scanout() && spy.frames==++seen);check_remixed();
+    CHECK(watched->set_frame(XFB+0x100000u,&view)==1);
+    CHECK(scanout() && spy.frames==++seen);check_remixed();
+    CHECK(watched->set_frame(XFB,&view)==1 && scanout() && stock_shown() && spy.frames==seen);
+    CHECK(watched->set_frame(XFB,NULL)==1);
+    raster_scale=2;CHECK(scanout() && stock_shown() && spy.frames==seen);
+    raster_scale=1;CHECK(scanout() && spy.frames==++seen);check_remixed();
+    CHECK(guest_untouched() && count_of(stderr_text(),"\n")==2);
+
+    /* With the extension: the picture the renderer is about to show, at its
+     * own size, with the depth and overlay of that same picture. */
+    CHECK(wii_remix_attach(&presentation,&pictures)==&presentation);
+    raster_scale=2; /* no reason to stand down any more */
+    renderer.width=48;renderer.height=16;renderer.flags=GC_WII_NATIVE_PICTURE_SCENE;renderer.with_overlay=true;
+    for(u32 n=0;n<48*16;++n) {
+        renderer.argb[n]=0xff000000u|n*7919u%0x1000000u;
+        renderer.depth[n]=(float)(n%97)/97.f;renderer.overlay[n]=n%5?0:0xffffffffu;
+    }
+    unsigned stock=shown.presents;
+    CHECK(!renderer.captures && scanout() && renderer.captures==1 && renderer.capture==1);
+    CHECK(renderer.reads==1 && renderer.address==XFB && renderer.bytes==cpu.ram+XFB);
+    CHECK(shown.presents==stock && renderer.presents==1 && spy.frames==++seen);
+    CHECK(spy.width==48 && spy.height==16 && spy.meta.width==48 && spy.meta.height==16);
+    CHECK(!memcmp(spy.input,renderer.argb,48*16*4));
+    CHECK(spy.meta.depth_01 && spy.meta.depth_stride_floats==48 && !memcmp(spy.depth,renderer.depth,48*16*4));
+    CHECK(spy.meta.hud_mask_argb && !memcmp(spy.mask,renderer.overlay,48*16*4));
+    check_presented(48,16,1);
+    spy.mode=DOUBLE_SIZE;
+    CHECK(scanout() && shown.presents==stock && renderer.presents==2);check_presented(48,16,2);
+    CHECK(renderer.captures==1 && spy.frames==++seen);
+    /* No overlay, then no 3D in the picture: flat again, nothing is left over. */
+    renderer.with_overlay=false;
+    CHECK(scanout() && spy.meta.depth_01 && !spy.meta.hud_mask_argb && !memcmp(spy.depth,renderer.depth,48*16*4));
+    renderer.with_overlay=true;renderer.flags=0;
+    CHECK(scanout() && spy.meta.depth_01 && !spy.meta.hud_mask_argb && all_flat());
+    renderer.width=16;renderer.height=8;
+    CHECK(scanout() && spy.width==16 && all_flat());check_presented(16,8,2);
+    CHECK(shown.presents==stock);
+    /* Whatever fails, the renderer shows the guest's own bytes, once. */
+    renderer.flags=GC_WII_NATIVE_PICTURE_SCENE;
+    spy.mode=KEEP;CHECK(scanout() && shown.presents==++stock && stock_shown());
+    spy.mode=ODD_SIZE;CHECK(scanout() && shown.presents==++stock && stock_shown());
+    spy.mode=IN_PLACE;renderer.refuse_present=true;
+    CHECK(scanout() && shown.presents==++stock && stock_shown());renderer.refuse_present=false;
+    seen=spy.frames;renderer.refuse_read=true;
+    CHECK(scanout() && shown.presents==++stock && stock_shown() && spy.frames==seen);renderer.refuse_read=false;
+    CHECK(guest_untouched() && count_of(stderr_text(),"\n")==2);
+    /* Off: the capture stops and the extension is not touched again. */
+    wii_remix_shutdown();
+    CHECK(renderer.captures==2 && !renderer.capture);
+    unsigned reads=renderer.reads;
+    CHECK(scanout() && scanout() && stock_shown() && renderer.reads==reads && renderer.captures==2);
+    /* On again in the same session, then the device is lost. */
+    CHECK(wii_remix_activate_package("example-game-us",NULL,"/packages/example",NULL,0)==RRMX_STATUS_OK);
+    CHECK(scanout() && renderer.captures==3 && renderer.capture==1 && renderer.reads==reads+1);
+    stock=shown.presents;spy.mode=DEVICE_LOSS;
+    CHECK(scanout() && shown.presents==stock+1 && stock_shown() && !wii_remix_active());
+    CHECK(renderer.captures==4 && !renderer.capture);
+    CHECK(count_of(stderr_text(),"disabled after GPU device loss")==1);
+    CHECK(!wii_remix_attach(NULL,NULL));
+    raster_scale=1;spy.mode=IN_PLACE;
+    CHECK(wii_remix_activate_package("example-game-us",NULL,"/packages/example",NULL,0)==RRMX_STATUS_OK);
 
     /* Another picture size: new dimensions, still no list. */
     set_scanout(16,4,32);
@@ -320,9 +399,9 @@ int main(int argc,char** argv) {
     const unsigned lines=count_of(stderr_text(),"\n"),presents=shown.presents;
     spy.mode=DEVICE_LOSS;
     CHECK(scanout() && shown.presents==presents+1 && stock_shown());
-    CHECK(!wii_remix_active() && spy.destroys==1);
+    CHECK(!wii_remix_active() && spy.destroys==3);
     CHECK(count_of(stderr_text(),"\n")==lines+1);
-    CHECK(count_of(stderr_text(),"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n")==1);
+    CHECK(count_of(stderr_text(),"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n")==2);
     const unsigned frames=spy.frames;
     CHECK(scanout() && shown.presents==presents+2 && stock_shown() && spy.frames==frames);
     CHECK(count_of(stderr_text(),"\n")==lines+1);
@@ -332,7 +411,7 @@ int main(int argc,char** argv) {
     spy.mode=IN_PLACE;
     CHECK(scanout());check_remixed();
     wii_remix_shutdown();
-    CHECK(!wii_remix_active() && spy.creates==2 && spy.destroys==2);
+    CHECK(!wii_remix_active() && spy.creates==4 && spy.destroys==4);
     CHECK(scanout() && stock_shown());
     /* A core is linked here, so version text gains its tag. */
     char version[64];
@@ -340,6 +419,6 @@ int main(int argc,char** argv) {
     cpu_free(&cpu);
     fflush(stderr);
     if(failures){printf("%d check(s) failed\n",failures);return 1;}
-    puts("remix scanout capture: frame, renderer handoff, title margins and device loss PASS");
+    puts("remix scanout capture: frame, depth, overlay, renderer handoff, stand-down and device loss PASS");
     return 0;
 }

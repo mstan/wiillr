@@ -93,7 +93,8 @@ int main(int argc,char** argv) {
 #if WIILLR_VISUAL_REMIX
     static unsigned char picture[32*8*2];
     std::memset(picture,0x60,sizeof picture);
-    const auto remixed=[&]{return wii_remix_scanout(picture,32,8,64,0,nullptr)!=nullptr;};
+    const auto remixed=[&]{const uint8_t* shown=nullptr;
+        return wii_remix_scanout(picture,32,8,64,0,false,&shown)==WII_REMIX_REPLACED && shown;};
     CHECK(!wii_remix_active() && !remixed());
 
     // Switched on by the player, committed, activated: the remix is live.

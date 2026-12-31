@@ -11,10 +11,12 @@
  * key or command-line flag. With no remix package enabled nothing is logged or
  * allocated and the scanout hook is one null check.
  *
- * The picture is the console's own finished VI scanout (XFB YUY2). It is
- * handed over as a plain frame (RECOMP_REMIX_MODE_3D with no draw list): the
- * host renderer is a separately loaded service that exposes no read-only draw,
- * depth or matrix description of that picture.
+ * With a graphics service that has the native picture extension
+ * (wiillr/native_picture.h) the remix works on the picture that service is
+ * about to show, at the size it shows it: title margins, higher internal
+ * resolution, the depth buffer behind it and what was drawn over the 3D scene.
+ * Without it only the console's finished VI scanout (XFB YUY2) is in reach, so
+ * the remix runs only while that is all the player would see.
  *
  * Every function runs on the machine owner thread, the one that calls
  * wii_gx_tick() and runs the launcher. */
@@ -24,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "gcnllr/native_presentation.h"
+#include "wiillr/native_picture.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -36,19 +39,24 @@ extern "C" {
 int wii_remix_activate_package(const char* game_id,const char* display_name,
                                const char* package_root,char* error,size_t error_capacity);
 bool wii_remix_active(void);
-/* One finished scanout, at present time. yuy2 is never modified. xfb_address
- * is where it lies in console memory; margins the title drew for that address
- * are part of the picture the remix works on. Returns width*height*2 packed
- * YUY2 bytes (stride width*2) to show instead, or NULL to show yuy2 as it is.
- * *view_width is the width the returned picture stands for at this height: it
- * is larger than width when margins were squeezed in with it. The pointer
- * stays valid until the next call or wii_remix_shutdown(). */
-const uint8_t* wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,
-                                 uint32_t stride,uint32_t xfb_address,uint32_t* view_width);
-/* The same presentation service, with the margin pictures a title hands to it
- * also kept for the remix while one is active. Every call is passed on
- * unchanged. NULL forgets the service and the margins and returns NULL. */
-const GcWiiNativePresentationApi* wii_remix_watch_presentation(const GcWiiNativePresentationApi* service);
+typedef enum {
+    WII_REMIX_NORMAL=0, /* show the scanout as it is */
+    WII_REMIX_REPLACED, /* show *replacement, packed YUY2 with stride width*2 */
+    WII_REMIX_PRESENTED /* the renderer has already been given the remix */
+} WiiRemixResult;
+/* One finished scanout, in place of its present. yuy2 is never modified.
+ * xfb_address is where it lies in console memory. enhanced says the renderer
+ * draws at more than console resolution. *replacement stays valid until the
+ * next call or wii_remix_shutdown(). */
+WiiRemixResult wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride,
+                                 uint32_t xfb_address,bool enhanced,const uint8_t** replacement);
+/* The graphics service of a session: its presentation service and, if it has
+ * one, its picture extension. Returns the presentation service to use. With no
+ * extension that is a table which passes every call on unchanged and notes,
+ * while a remix is active, which display buffers got title margins. Two NULLs
+ * forget the service. */
+const GcWiiNativePresentationApi* wii_remix_attach(const GcWiiNativePresentationApi* service,
+                                                   const GcWiiNativePictureApi* pictures);
 /* The scanout was shown from a renderer-owned copy that has no bytes in
  * memory. Says so once per activation; nothing else happens. */
 void wii_remix_note_resident(void);

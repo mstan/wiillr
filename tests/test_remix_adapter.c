@@ -38,6 +38,14 @@ static void make_picture(void) {
     memcpy(original,picture,sizeof original);
 }
 
+/* The replacement scanout, or NULL when the normal one is to be shown. */
+static const uint8_t* remix_shown(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride) {
+    const uint8_t* replacement=NULL;
+    const WiiRemixResult result=wii_remix_scanout(yuy2,width,height,stride,0,false,&replacement);
+    CHECK((result==WII_REMIX_REPLACED)==(replacement!=NULL) && result!=WII_REMIX_PRESENTED);
+    return replacement;
+}
+
 int main(int argc,char** argv) {
     if(argc!=2 || snprintf(log_path,sizeof log_path,"%s/wii_remix_adapter_%d_stderr.txt",
                            argv[1],WII_REMIX_TEST_CORE)>=(int)sizeof log_path)return 2;
@@ -49,9 +57,9 @@ int main(int argc,char** argv) {
 
     /* Nothing enabled: one null check, no output, no log line. */
     CHECK(!wii_remix_active());
-    CHECK(!wii_remix_scanout(picture,W,H,STRIDE,0,NULL));
+    CHECK(!remix_shown(picture,W,H,STRIDE));
     wii_remix_note_resident();wii_remix_shutdown();
-    CHECK(!wii_remix_scanout(picture,W,H,STRIDE,0,NULL));
+    CHECK(!remix_shown(picture,W,H,STRIDE));
     CHECK(!*stderr_text());
 
     char version[64]="untouched",error[256]="";
@@ -66,7 +74,7 @@ int main(int argc,char** argv) {
     CHECK(wii_remix_activate_package(game,"Example Game",sample,error,sizeof error)==RRMX_STATUS_CORE_ABSENT);
     CHECK(error[0]);
     CHECK(!wii_remix_active());
-    CHECK(!wii_remix_scanout(picture,W,H,STRIDE,0,NULL));
+    CHECK(!remix_shown(picture,W,H,STRIDE));
     const char* log=stderr_text();
     CHECK(count_of(log,"[wiillr_remix] ")==1 && count_of(log,"\n")==1);
     CHECK(count_of(log,"Running normally.")==1);
@@ -88,7 +96,7 @@ int main(int argc,char** argv) {
         CHECK(wii_remix_activate_package(i==4?"another-game":game,"Example Game",root,error,sizeof error)!=RRMX_STATUS_OK);
         CHECK(error[0]);
         CHECK(!wii_remix_active());
-        CHECK(!wii_remix_scanout(picture,W,H,STRIDE,0,NULL));
+        CHECK(!remix_shown(picture,W,H,STRIDE));
         CHECK(count_of(stderr_text(),"\n")==++lines);
     }
     error[0]=0;
@@ -110,7 +118,7 @@ int main(int argc,char** argv) {
     CHECK(status==RRMX_STATUS_OK);
     CHECK(wii_remix_active());
     if(wii_remix_active()) {
-        const uint8_t* shown=wii_remix_scanout(picture,W,H,STRIDE,0,NULL);
+        const uint8_t* shown=remix_shown(picture,W,H,STRIDE);
 #if WII_REMIX_TEST_CORE==1
         /* The sample pack grades every pixel and asks for twice the size; the
          * adapter brings that back to the scanout size. */
@@ -125,19 +133,19 @@ int main(int argc,char** argv) {
             for(unsigned i=0;i<W*H*2;i+=2)CHECK(shown[i]>=16 && shown[i]<=235); /* luma stays legal */
             /* Same input, same output: presentation is repeatable. */
             static uint8_t first[W*H*2];memcpy(first,shown,sizeof first);
-            const uint8_t* again=wii_remix_scanout(picture,W,H,STRIDE,0,NULL);
+            const uint8_t* again=remix_shown(picture,W,H,STRIDE);
             CHECK(again && !memcmp(again,first,sizeof first));
         }
 #if WII_REMIX_TEST_CORE==1
-        CHECK(wii_remix_scanout(picture,W,H,STRIDE,0,NULL)!=NULL);
-        CHECK(wii_remix_scanout(picture,16,4,STRIDE,0,NULL)!=NULL); /* another picture size */
+        CHECK(remix_shown(picture,W,H,STRIDE)!=NULL);
+        CHECK(remix_shown(picture,16,4,STRIDE)!=NULL); /* another picture size */
 #endif
         /* Refused input never reaches the core. */
-        CHECK(!wii_remix_scanout(NULL,W,H,STRIDE,0,NULL));
-        CHECK(!wii_remix_scanout(picture,W-1,H,STRIDE,0,NULL));
-        CHECK(!wii_remix_scanout(picture,W,0,STRIDE,0,NULL));
-        CHECK(!wii_remix_scanout(picture,W,H,W*2-2,0,NULL));
-        CHECK(!wii_remix_scanout(picture,2048,H,4096,0,NULL));
+        CHECK(!remix_shown(NULL,W,H,STRIDE));
+        CHECK(!remix_shown(picture,W-1,H,STRIDE));
+        CHECK(!remix_shown(picture,W,0,STRIDE));
+        CHECK(!remix_shown(picture,W,H,W*2-2));
+        CHECK(!remix_shown(picture,2048,H,4096));
         /* A renderer-owned scanout is only noted, once. */
         wii_remix_note_resident();wii_remix_note_resident();
         CHECK(count_of(stderr_text(),"\n")==++lines);
@@ -147,7 +155,7 @@ int main(int argc,char** argv) {
     CHECK(wii_remix_activate_package(game,"Example Game",sample,NULL,0)==RRMX_STATUS_OK);
     wii_remix_shutdown();wii_remix_shutdown();
     CHECK(!wii_remix_active());
-    CHECK(!wii_remix_scanout(picture,W,H,STRIDE,0,NULL));
+    CHECK(!remix_shown(picture,W,H,STRIDE));
     CHECK(count_of(stderr_text(),"\n")==lines);
 #endif
     fflush(stderr);

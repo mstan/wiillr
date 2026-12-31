@@ -74,43 +74,43 @@ commits nothing, so no remix runs there.
 
 - With no remix package enabled: nothing is created, logged or probed. The
   scanout hook in `wii_gx_tick` is one null check.
-- With a package enabled: at each VI scanout the console's finished picture
-  (the XFB, YUY2) is decoded with the same conversion the engine's own scanout
-  captures use and handed to the core as an ARGB frame. If the core changes it,
-  the changed picture is given to the renderer for that scanout instead of the
-  guest's bytes. The guest's memory is only read.
-- Pixel pairs the core left alone keep the guest's exact bytes. Changed pairs
-  are encoded back to YUY2, which carries one color sample for two pixels.
-- The renderer takes a console-size scanout. A remix picture that is a whole
-  number of times larger is averaged down to it. Any other size is not shown,
-  and one line says so.
-- Margins a title draws beside the scanout (widescreen) are part of the picture
-  the core gets. The adapter keeps a copy of each margin view the renderer
-  accepted, by display buffer, and puts it around the scanout. The remixed
-  wide picture is handed to the renderer with the display aspect set to its
-  shape for that scanout, unless the title set the aspect itself.
-- The core is created in 3D mode and gets the frame size with an empty draw
-  list each frame. See the limits below.
+- With a package enabled and a graphics service that has the native picture
+  extension (`gc_wii_native_picture_get_api`, `include/wiillr/native_picture.h`):
+  the core gets the picture that service is about to show, at the size it shows
+  it, with title margins and the selected internal resolution. The remixed
+  picture is shown at its own full size. Any size with the same shape works;
+  another shape is not shown, and one line says so.
+- With it the core also gets the depth and the HUD of that same picture:
+  - `depth_01` is the distance from the eye, 0 at the near and 1 at the far
+    plane, from the EFB depth at the display copy, before the copy clears it and
+    before the HUD was drawn. A picture without perspective draws (2D, menus,
+    movies, bytes the CPU wrote) has depth 0 everywhere.
+  - `hud_mask_argb` marks the pixels that orthographic draws made after the last
+    perspective draw changed. Nothing is guessed from colors.
+- Without the extension, which is the case with the graphics service this
+  repository pins, only the console-size scanout (XFB, YUY2) is in reach. It is
+  remixed only while that is all the player would see. With title margins, or
+  with Mods > Internal resolution above 1x, the normal picture is shown and one
+  line says so: a remix never lowers the resolution. There, depth is 0
+  everywhere, pixel pairs the core left alone keep the guest's exact bytes, and a
+  larger remix picture is averaged down to the scanout.
+- The guest's memory is only read.
+- The core is created in 3D mode. The draw list is empty and no matrices are
+  submitted.
 
 ## Limits and safety
 
 - Presentation only. Nothing here writes guest memory, advances a device, or is
   saved in a state. Game logic, saves and scanout captures see the unmodified
   picture.
-- Frame only. The host renderer is a separately loaded graphics service. It
-  does not expose a read-only description of what the picture is made of, so
-  no draw list, depth, matrices or HUD mask are submitted. Submitting them
-  would need the service to export, for each display copy: the retail draws
-  with their screen bounds and texture identity, the EFB depth as it was at the
-  copy, and the projection in use.
-- Console resolution only. The remix works on the 1x VI scanout. With
-  Mods > Internal resolution above 1x, a remixed scanout is shown at 1x; a
-  scanout the core leaves unchanged is shown as the renderer has it.
-- A view with title margins has to fit one scanout, so it is squeezed to the
-  console's width and shown at its own shape. It loses horizontal detail: a
-  856 column view becomes 640 columns.
-- Margins are used as the title drew them. The renderer's vertical copy filter
-  is not applied to them.
+- Each remixed picture is read back from the GPU and uploaded again, on top of
+  the core's own time. The present step takes longer the higher the internal
+  resolution is, and a slow core can cost frames there.
+- A HUD drawn before a texture copy in the middle of a frame is not in the mask,
+  and a menu drawn with a perspective projection counts as part of the scene.
+  An overlay that changes more than half of the picture (a fade) is not masked.
+- Depth follows the projection most perspective draws used. Title margins have
+  depth 0. A picture copied to the display in several bands has no depth.
 - Builds with `WIILLR_NATIVE_OUTPUT` keep scanouts on the GPU when they can.
   Those scanouts have no bytes in memory and are shown unremixed. One line says
   so.
@@ -132,11 +132,12 @@ commits nothing, so no remix runs there.
 The option adds these to CTest:
 
 - `wii_remix_scanout_capture`: the real `wii_gx_tick` scanout path with a
-  recording core and a recording renderer. Inactive does nothing; the core gets
-  the engine's own decode of the scanout and an empty frame description; the
-  renderer gets the guest's bytes or the remixed ones; untouched pixel pairs
-  stay bit-exact; guest memory is never written; other picture sizes; title
-  margins and the display aspect; device loss.
+  recording core and a recording renderer. Inactive does nothing. With the
+  picture extension: picture, depth and mask arrive unchanged, 2D is flat, the
+  output is presented at full size, every refusal shows the guest's own bytes,
+  and the capture stops with the remix. Without it: the engine's own decode,
+  untouched pixel pairs stay bit-exact, and it stands down for margins and
+  higher resolution. Guest memory is never written; device loss.
 - `wii_remix_stub_notice`: the default link. Notice path and untouched version
   text.
 - `wii_remix_sample_packages`: the public sample core. The sample pack, the
