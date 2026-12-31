@@ -20,7 +20,12 @@
  *
  * Every function runs on the machine owner thread, the one that calls
  * wii_gx_tick() and runs the launcher. With the extension the core works on a
- * thread of its own, on one picture at a time. */
+ * thread of its own, on one picture at a time.
+ *
+ * A picture is presented as soon as the core is done with it, within its own
+ * field. Only when that keeps making the game late is the next picture read
+ * while the core still has the last one. Then each is presented one field later,
+ * after the next one was begun, and never later than the field after that. */
 #ifndef WIILLR_REMIX_H
 #define WIILLR_REMIX_H
 #include <stdbool.h>
@@ -51,14 +56,17 @@ typedef enum {
  * next call or wii_remix_shutdown(). */
 WiiRemixResult wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,uint32_t stride,
                                  uint32_t xfb_address,bool enhanced,const uint8_t** replacement);
-/* A picture of the last scanout is still to be presented. */
+/* A picture is still to be presented. */
 bool wii_remix_pending(void);
-/* Presents it if the core is done with it, or waits for the core first. Call
- * it often, and with `wait` before the next present and before the machine
- * thread sleeps, so that the picture is never shown later than it is ready.
- * False only when the renderer has failed. */
+/* Presents it if it is due and the core is done with it. Call it often, and
+ * with `wait` before the machine thread sleeps: unless pictures are read ahead
+ * that waits for the core. False only when the renderer has failed. */
 bool wii_remix_service(bool wait);
-/* Forgets it unshown, for another picture that must be the last one. */
+/* A new field, before its scanout. Presents what must be out before another
+ * picture can be read. period_seconds is the length of a field, 0 when nothing
+ * paces the game: then no picture is read ahead. False as above. */
+bool wii_remix_field(double period_seconds);
+/* Forgets every picture unshown, for another that must be the last one. */
 void wii_remix_cancel(void);
 /* The graphics service of a session: its presentation service and, if it has
  * one, its picture extension. Returns the presentation service to use. With no

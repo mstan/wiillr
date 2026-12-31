@@ -104,11 +104,22 @@ commits nothing, so no remix runs there.
   saved in a state. Game logic, saves and scanout captures see the unmodified
   picture.
 - Each remixed picture is read back from the GPU and uploaded again, on top of
-  the core's own time. The machine thread waits for the read, so picture and
-  depth always belong together. The core then works on a thread of its own while
-  the game goes on. The picture is presented as soon as the core is done, at the
-  latest before the next field, so none is skipped or shown out of order. When
-  the core needs longer than a field, the game waits for it and slows down.
+  the core's own time. Picture, depth and mask are taken together. The machine
+  thread waits for the read. The core then works on a thread of its own while the
+  game goes on. The picture is presented as soon as the core is done, at the
+  latest before the next field.
+- When that keeps making the game late (a quarter of the pictures in three
+  blocks of 60 running), the adapter reads ahead: the renderer begins to read the
+  next picture, with its own depth and mask, while the core still works on the
+  last one. Each picture is then presented right after the next one was begun, about one field
+  later than its own scanout, and the core has a whole field for it. At most one
+  picture waits for the core. If the core falls further behind, the game waits,
+  so a picture is never later than the second field after its scanout. The
+  adapter goes back after ten blocks running in which reading, remixing and
+  presenting together took less than 93% of a field, and asks for twice as many
+  after each return. Without pacing nothing is read ahead.
+- No picture is skipped or shown out of order, except those dropped when a state
+  is restored, the package is switched off or the session ends.
 - `hd_scale` multiplies the size of the picture the renderer shows, so with
   Mods > Internal resolution above 1x the core works on far more pixels than
   the window may have. The adapter shows what the package asks for: the core's
@@ -143,7 +154,9 @@ The option adds these to CTest:
   picture extension: picture, depth and mask arrive unchanged, 2D is flat, the
   output is presented at full size, every refusal shows the picture as it was
   read, the game goes on while the core works, the last service before a field
-  waits, and the capture stops with the remix. Without it: the engine's own decode,
+  waits, and the capture stops with the remix. Reading ahead: when it starts and
+  ends, order, planes of one picture together, at most one waiting, a change of
+  size, a failed read, a restore, device loss and switching off. Without it: the engine's own decode,
   untouched pixel pairs stay bit-exact, and it stands down for margins and
   higher resolution. Guest memory is never written; device loss.
 - `wii_remix_stub_notice`: the default link. Notice path and untouched version

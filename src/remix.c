@@ -20,6 +20,13 @@
 typedef char wii_remix_requires_api_v1_0[
     (RECOMP_REMIX_API_VERSION_MAJOR==1u && RECOMP_REMIX_API_VERSION_MINOR==0u)?1:-1];
 
+typedef struct {
+    bool reading; /* begun, not lent yet: the core has not seen it */
+    GcWiiNativePicture shown;
+    const uint32_t* output;uint32_t width,height; /* the core's picture, or NULL */
+    double cost; /* milliseconds to read, remix and present it */
+} Job;
+
 static struct {
     RrmxContext* context;
     /* The core may keep `frame` as its output until the next frame, so the
@@ -29,10 +36,12 @@ static struct {
     float* flat;     /* depth 0 everywhere: a picture without 3D */
     uint8_t* yuy2;   /* packed YUY2 returned to the caller */
     size_t frame_capacity,base_capacity,flat_capacity,yuy2_capacity;
-    /* The picture the core is working on. Until the worker is done, only it
-     * uses the context, `flat`, `job`, `lost` and `size_noted`. */
-    struct {GcWiiNativePicture shown;const uint32_t* output;uint32_t width,height;} job;
-    bool pending; /* the job is not presented yet */
+    /* Pictures not presented yet, oldest first: jobs[front] is with the core
+     * unless it is still being read, the other one waits in the renderer. Until
+     * the worker is done, only it uses the context, `flat`, jobs[front], `lost`
+     * and `size_noted`. */
+    Job jobs[2];
+    unsigned front,queued;
     bool lost;    /* the core's GPU device is gone */
     bool capturing,resident_noted,size_noted,enhanced_noted;
 } remix;
@@ -42,6 +51,21 @@ static struct {
 static const GcWiiNativePictureApi* picture;
 static struct {uint32_t address;bool used,margins;} views[4]; /* display buffers */
 static unsigned next_view;
+/* Whether pictures are read ahead of the core: then each is shown one field
+ * later than it could be at best, and the core has that field too. Decided in
+ * blocks of pictures, with a wide gap between going ahead and going back. */
+enum {PACE_BLOCK=60,PACE_LATE=PACE_BLOCK/4,PACE_LATE_BLOCKS=3,PACE_CALM_BLOCKS=10};
+static struct {
+    bool ahead;
+    bool leaving; /* go back at the next field that need not wait for it */
+    bool due;     /* the field after jobs[front] has begun */
+    double period,field; /* milliseconds; the last field on the host clock */
+    double last;         /* cost of the last picture presented */
+    double cost;         /* of the pictures in this block */
+    double read;         /* what one waited for read takes, smoothed */
+    unsigned count,late; /* pictures in this block, and late ones */
+    unsigned late_blocks,calm_blocks,calm_needed;
+} pace;
 static const GcWiiNativePresentationApi* service;
 static GcWiiNativePresentationApi watched;
 
@@ -51,9 +75,9 @@ static void release_buffers(void) {
     remix.frame_capacity=remix.base_capacity=remix.flat_capacity=remix.yuy2_capacity=0;
 }
 void wii_remix_cancel(void) {
-    if(!remix.pending)return;
+    if(!remix.queued)return;
     (void)wii_remix_worker_done(true);
-    remix.pending=false;
+    remix.queued=0;
 }
 static void drop_context(void) {
     wii_remix_cancel();
@@ -65,6 +89,7 @@ static void drop_context(void) {
     release_buffers();
     if(remix.capturing && picture)picture->set_capture(0);
     remix.capturing=false;
+    memset(&pace,0,sizeof pace);
     memset(views,0,sizeof views);next_view=0;
 }
 static void note_view(uint32_t address,bool margins) {
@@ -97,6 +122,7 @@ static int watch_filtered_frame(uint32_t address,const GcWiiNativePresentationFr
 const GcWiiNativePresentationApi* wii_remix_attach(const GcWiiNativePresentationApi* api,
                                                    const GcWiiNativePictureApi* pictures) {
     wii_remix_cancel();
+    memset(&pace,0,sizeof pace);
     remix.capturing=false;
     memset(views,0,sizeof views);next_view=0;
     service=api;picture=pictures;
@@ -240,36 +266,130 @@ static void drop_after_loss(void) {
     fprintf(stderr,"[wiillr_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
 }
 static void work_on_picture(void) {
-    const GcWiiNativePicture* shown=&remix.job.shown;
+    Job* job=&remix.jobs[remix.front];
+    const double began=wii_remix_worker_clock();
+    const GcWiiNativePicture* shown=&job->shown;
     const bool scene=(shown->flags&GC_WII_NATIVE_PICTURE_SCENE)!=0 && shown->depth;
     const Input in={shown->width,shown->height,shown->argb,scene?shown->depth:NULL,scene?shown->overlay:NULL};
-    remix.job.output=run_core(&in,&remix.job.width,&remix.job.height);
+    job->output=run_core(&in,&job->width,&job->height);
+    job->cost+=wii_remix_worker_clock()-began;
 }
-bool wii_remix_pending(void){return remix.pending;}
-bool wii_remix_service(bool wait) {
-    if(!remix.pending || !wii_remix_worker_done(wait))return true;
-    remix.pending=false;
-    const uint32_t* output=remix.job.output;
-    const GcWiiNativePicture* shown=&remix.job.shown;
+static bool present_read(const Job* job) {
+    return picture->present(job->shown.argb,job->shown.width,job->shown.height,job->shown.width);
+}
+/* Take the oldest picture from the renderer and give it to the core. What was
+ * lent before is gone then, so nothing may be with the core. */
+static bool start_front(bool wait) {
+    Job* job=&remix.jobs[remix.front];
+    if(!remix.queued || !job->reading)return true;
+    const double began=wii_remix_worker_clock();
+    const int read=picture->finish_read(wait,&job->shown);
+    if(!read)return true;
+    job->reading=false;
+    if(read<0 || !job->shown.argb || !job->shown.width || !job->shown.height){remix.queued=0;return false;}
+    job->cost+=wii_remix_worker_clock()-began;
+    /* Most of a read is the wait for the GPU, which is not seen here. */
+    if(job->cost<pace.read)job->cost=pace.read;
+    if(!remix.lost)wii_remix_worker_start(work_on_picture);
+    return true;
+}
+/* Present the oldest picture, waiting for the core if need be, and give the
+ * core the next one. The core's picture is borrowed only until then. */
+static bool present_front(void) {
+    if(!start_front(true))return false;
+    (void)wii_remix_worker_done(true);
+    Job* job=&remix.jobs[remix.front];
+    const double began=wii_remix_worker_clock();
     /* Without a remix the picture is shown as it was read: the guest may have
      * begun to change the bytes it came from. */
-    const bool presented=(output && picture->present(output,remix.job.width,remix.job.height,remix.job.width)) ||
-        picture->present(shown->argb,shown->width,shown->height,shown->width);
+    bool presented=(job->output && picture->present(job->output,job->width,job->height,job->width)) ||
+        present_read(job);
+    pace.last=job->cost+wii_remix_worker_clock()-began;
+    pace.cost+=pace.last;++pace.count;
+    remix.front^=1u;--remix.queued;pace.due=false;
+    if(remix.lost && remix.queued) {
+        /* No core for the last picture, but it still has its turn. */
+        presented=start_front(true) && present_read(&remix.jobs[remix.front]) && presented;
+        remix.queued=0;
+    }
     drop_after_loss();
-    return presented;
+    return start_front(false) && presented;
+}
+static bool present_all(void) {
+    while(remix.queued)if(!present_front())return false;
+    return true;
+}
+static void next_block(void){pace.count=pace.late=0;pace.cost=0;}
+/* Go ahead when a quarter of the pictures made the game late, three blocks running.
+ * Go back when for some seconds a picture would have fit in its own field, and
+ * ask for twice as long the next time, so that a borderline load stays put. */
+static void judge_pace(double period_seconds) {
+    const double now=wii_remix_worker_clock(),passed=now-pace.field,period=period_seconds*1000.;
+    pace.field=now;
+    if(period!=pace.period) {
+        pace.period=period;
+        pace.late_blocks=pace.calm_blocks=0;next_block();return;
+    }
+    /* Late, with a picture that took all of the field. */
+    if(!pace.ahead && passed>period*1.1 && pace.last>period)++pace.late;
+    if(period<=0 || pace.count<PACE_BLOCK)return;
+    if(!pace.ahead) {
+        pace.late_blocks=pace.late>=PACE_LATE?pace.late_blocks+1:0;
+        if(pace.late_blocks>=PACE_LATE_BLOCKS) {
+            pace.ahead=true;pace.late_blocks=pace.calm_blocks=0;
+            pace.calm_needed=pace.calm_needed?pace.calm_needed*2:PACE_CALM_BLOCKS;
+        }
+    }else {
+        pace.calm_blocks=pace.cost<period*.93*pace.count?pace.calm_blocks+1:0;
+        pace.leaving=pace.calm_blocks>=pace.calm_needed;
+    }
+    next_block();
+}
+bool wii_remix_pending(void){return remix.queued!=0;}
+bool wii_remix_service(bool wait) {
+    if(!remix.queued)return true;
+    if(remix.jobs[remix.front].reading && !start_front(false))return false;
+    if(remix.jobs[remix.front].reading || (pace.ahead && !pace.due))return true;
+    if(!wii_remix_worker_done(false) && (pace.ahead || !wait))return true;
+    return present_front();
+}
+bool wii_remix_field(double period_seconds) {
+    if(!remix.context || !picture)return true;
+    /* The core still has one picture and another waits: there is no room for
+     * the picture of this field before the first is shown. */
+    if(remix.queued>1 && !present_front())return false;
+    /* The renderer reads one picture at a time. */
+    if(!start_front(true))return false;
+    if(pace.ahead && (period_seconds<=0 || (pace.leaving && (!remix.queued || wii_remix_worker_done(false)))))
+        pace.ahead=pace.leaving=false;
+    if(!pace.ahead && !present_all())return false;
+    judge_pace(period_seconds);
+    pace.due=true;
+    return true;
 }
 /* The whole picture the renderer is about to show, at its own size. The core
  * works on it while the game goes on; wii_remix_service() presents it. */
 static WiiRemixResult remix_picture(const uint8_t* yuy2,uint32_t width,uint32_t height,
                                     uint32_t stride,uint32_t address) {
+    const double began=wii_remix_worker_clock();
     /* Depth belongs to display copies made from here on. */
     if(!remix.capturing)remix.capturing=picture->set_capture(1)!=0;
-    memset(&remix.job,0,sizeof remix.job);
-    GcWiiNativePicture* shown=&remix.job.shown;
-    if(!picture->read(address,yuy2,width,height,stride,shown) || !shown->argb || !shown->width || !shown->height)
+    Job* job=&remix.jobs[remix.front^(remix.queued?1u:0u)];
+    memset(job,0,sizeof *job);
+    GcWiiNativePicture* shown=&job->shown;
+    if(!(pace.ahead?picture->begin_read(address,yuy2,width,height,stride):
+         picture->read(address,yuy2,width,height,stride,shown) && shown->argb && shown->width && shown->height)) {
+        /* The caller shows this one now, so the one before must be out. */
+        (void)present_all();
         return WII_REMIX_NORMAL;
-    remix.pending=true;
-    wii_remix_worker_start(work_on_picture);
+    }
+    job->cost=wii_remix_worker_clock()-began;
+    job->reading=pace.ahead;
+    if(!remix.queued++)pace.due=false;
+    if(!job->reading) {
+        pace.read+=(job->cost-pace.read)/16;
+        wii_remix_worker_start(work_on_picture);
+    }
     return WII_REMIX_PRESENTED;
 }
 

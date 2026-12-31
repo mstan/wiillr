@@ -455,9 +455,12 @@ bool wii_gx_tick(WiiGx* g) {
     if(g->api->service && !g->api->service())return false;
 #if WIILLR_VISUAL_REMIX
     /* A field boundary sleeps to keep the pace, so the last service before it
-     * waits for the core. The picture is shown when it is ready, not later. */
-    if(wii_remix_pending() && !wii_remix_service(g->machine->fields!=g->scanouts ||
-       g->cpu->cycles+2*WII_GX_SERVICE_PERIOD>=remix_due))return false;
+     * may wait for the core. Pictures the renderer keeps to itself have no
+     * place in a queue, so with those nothing is read ahead. */
+    if(g->machine->fields!=g->scanouts) {
+        if(wii_remix_active() && !wii_remix_field(g->output?0:g->machine->pacing.period_seconds))return false;
+    }else if(wii_remix_pending() &&
+       !wii_remix_service(g->cpu->cycles+2*WII_GX_SERVICE_PERIOD>=remix_due))return false;
 #endif
     if(g->machine->fields!=g->scanouts) {
 #if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE

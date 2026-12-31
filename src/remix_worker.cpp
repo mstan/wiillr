@@ -3,6 +3,7 @@
  * One thread for the remix core, so that the game goes on while it works.
  * Started with the first picture of an enabled package, joined with it. */
 #include "remix_worker.h"
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <system_error>
@@ -34,7 +35,9 @@ struct Worker {
     }
 };
 Worker* worker;
+double (*replaced_clock)(void);
 }
+extern "C" void wii_remix_worker_set_clock(double (*clock)(void)) {replaced_clock=clock;}
 extern "C" void wii_remix_worker_start(void (*job)(void)) {
     try {
         if(!worker) {
@@ -59,4 +62,8 @@ extern "C" void wii_remix_worker_stop(void) {
     worker->changed.notify_all();
     worker->thread.join();
     delete worker;worker=nullptr;
+}
+extern "C" double wii_remix_worker_clock(void) {
+    if(replaced_clock)return replaced_clock();
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }

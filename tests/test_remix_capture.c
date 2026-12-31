@@ -5,6 +5,7 @@
  * window, GPU or original input is used. */
 #include "wiillr/gx.h"
 #include "wiillr/remix.h"
+#include "../src/remix_worker.h"
 #include "recomp_remix_api.h"
 #include "vi/vi.h"
 #include "vi/yuy2.h"
@@ -57,7 +58,10 @@ static struct {
     /* The core runs on a thread of the adapter's. */
     volatile bool gate,busy;
     volatile unsigned delay_us;
+    volatile double cost_ms; /* on the simulated clock */
     bool destroyed_busy;
+    unsigned overlaps,mismatches; /* two calls at once; planes of another picture */
+    bool tagged;
 } spy;
 uint32_t rrmx_api_version(void){return RECOMP_REMIX_API_VERSION;}
 void rrmx_api_get_build_info(RrmxBuildInfo* out) {
@@ -81,6 +85,7 @@ void rrmx_api_destroy(RrmxContext* context){if(spy.busy)spy.destroyed_busy=true;
 void rrmx_api_submit_layers_2d(RrmxContext* c,const RrmxLayer2D* l,size_t n){(void)c;(void)l;(void)n;++spy.lists_2d;}
 void rrmx_api_submit_sprites_2d(RrmxContext* c,const RrmxSprite2D* s,size_t n){(void)c;(void)s;(void)n;++spy.lists_2d;}
 void rrmx_api_submit_frame_3d(RrmxContext* context,const RrmxFrame3D* frame) {
+    if(spy.busy)++spy.overlaps;
     (void)context;++spy.metas;spy.meta=*frame;spy.meta_pending=true;
     /* Borrowed for this call only, so take the planes now. */
     const size_t count=(size_t)frame->width*frame->height;
@@ -93,10 +98,18 @@ void rrmx_api_submit_frame_3d(RrmxContext* context,const RrmxFrame3D* frame) {
 /* A block of whole pairs that share a color, and one lone pixel. */
 static uint32_t remixed(uint32_t x,uint32_t y){x>>=1;return 0xff000000u|((x*37u+y*11u)&255u)<<16|(200u-(y&63u))<<8|((x*5u^y)&255u);}
 static bool changed_pixel(uint32_t x,uint32_t y){return (x>=8 && x<14 && y>=1 && y<3) || (x==3 && y==3);}
+static double core_ms;
 static bool work(RrmxContext* context,uint32_t* pixels,size_t stride,int width,int height) {
     (void)context;
     spy.busy=true;while(spy.gate)pause_us(200);
     if(spy.delay_us)pause_us(spy.delay_us);
+    core_ms+=spy.cost_ms;
+    /* Only now, when the next picture may have been read already. */
+    if(spy.tagged) {
+        const uint32_t tag=pixels[0]&0xffffffu;
+        if(spy.meta.depth_01[0]!=(float)tag || spy.meta.hud_mask_argb[0]!=tag ||
+           spy.meta.width!=width || spy.meta.height!=height)++spy.mismatches;
+    }
     /* The frame description must arrive first, once for each frame. */
     if(!spy.meta_pending)++spy.order_errors;
     spy.meta_pending=false;
@@ -174,6 +187,9 @@ static struct {
     float depth[MAX_PIXELS];
     bool with_overlay,refuse_read,refuse_present;
     u32 out_width,out_height,out_stride,refuse_width;
+    /* Pictures that carry their number in every plane. */
+    bool tagged;
+    u32 tag,last_out,order_errors,most_waiting,lost_reads;
 } renderer;
 static int set_capture(u32 enabled){++renderer.captures;renderer.capture=enabled;return 1;}
 static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 stride,GcWiiNativePicture* out) {
@@ -181,20 +197,51 @@ static int read_picture(u32 address,const u8* bytes,u32 width,u32 height,u32 str
     ++renderer.reads;renderer.address=address;renderer.bytes=bytes;
     if(renderer.refuse_read)return 0;
     const bool scene=(renderer.flags&GC_WII_NATIVE_PICTURE_SCENE)!=0;
+    if(renderer.tagged) {
+        ++renderer.tag;
+        renderer.argb[0]=0xff000000u|renderer.tag;renderer.depth[0]=(float)renderer.tag;renderer.overlay[0]=renderer.tag;
+        if(renderer.tag-renderer.last_out>renderer.most_waiting)renderer.most_waiting=renderer.tag-renderer.last_out;
+    }
     /* The caller may change what it is lent. */
     memcpy(renderer.lent,renderer.argb,sizeof renderer.lent);
     *out=(GcWiiNativePicture){renderer.width,renderer.height,renderer.flags,renderer.lent,
         scene?renderer.depth:NULL,scene && renderer.with_overlay?renderer.overlay:NULL};
     return 1;
 }
+/* The same in two steps. What is lent changes only with the second. */
+static struct {bool begun;u32 tag,width,height;unsigned polls;} reading;
+static int begin_read(u32 address,const u8* bytes,u32 width,u32 height,u32 stride) {
+    (void)width;(void)height;(void)stride;
+    ++renderer.reads;renderer.address=address;renderer.bytes=bytes;
+    if(reading.begun)++renderer.lost_reads;
+    if(renderer.refuse_read)return 0;
+    ++renderer.tag;
+    if(renderer.tag-renderer.last_out>renderer.most_waiting)renderer.most_waiting=renderer.tag-renderer.last_out;
+    reading.begun=true;reading.polls=0;reading.tag=renderer.tag;
+    reading.width=renderer.width;reading.height=renderer.height;
+    return 1;
+}
+static int finish_read(u32 wait,GcWiiNativePicture* out) {
+    if(!reading.begun)return -1;
+    if(!wait && ++reading.polls<2)return 0;
+    reading.begun=false;
+    memcpy(renderer.lent,renderer.argb,sizeof renderer.lent);
+    renderer.lent[0]=0xff000000u|reading.tag;renderer.depth[0]=(float)reading.tag;renderer.overlay[0]=reading.tag;
+    *out=(GcWiiNativePicture){reading.width,reading.height,GC_WII_NATIVE_PICTURE_SCENE,renderer.lent,renderer.depth,renderer.overlay};
+    return 1;
+}
 static int present_picture(const uint32_t* argb,u32 width,u32 height,u32 stride) {
     ++renderer.presents;
     if(renderer.refuse_present || width==renderer.refuse_width)return 0;
     renderer.out_width=width;renderer.out_height=height;renderer.out_stride=stride;
+    if(renderer.tagged) {
+        if((argb[0]&0xffffffu)!=renderer.last_out+1)++renderer.order_errors;
+        renderer.last_out=argb[0]&0xffffffu;
+    }
     for(u32 y=0;y<height;++y)memcpy(renderer.output+(size_t)y*width,argb+(size_t)y*stride,width*sizeof *argb);
     return 1;
 }
-static const GcWiiNativePictureApi pictures={GC_WII_NATIVE_PICTURE_ABI,set_capture,read_picture,present_picture};
+static const GcWiiNativePictureApi pictures={GC_WII_NATIVE_PICTURE_ABI,set_capture,read_picture,present_picture,begin_read,finish_read};
 static u32 raster_scale=1;
 static int raster_size(u32* width,u32* height){*width=640*raster_scale;*height=528*raster_scale;return 1;}
 
@@ -287,7 +334,121 @@ static void check_presented(u32 w,u32 h,u32 scale) {
     }
 }
 
+/* ---- a paced game ------------------------------------------------------ */
+/* On a simulated clock, so that a busy test machine changes nothing. The core
+ * has a clock of its own, which its work moves. */
+static const double period_ms=10;
+static _Thread_local bool game_thread;
+static double game_ms;
+static double simulated_clock(void){return game_thread?game_ms:core_ms;}
+static bool last_service(void) {
+    cpu.cycles+=(u64)(machine.pacing.period_seconds*729000000)-2*WII_GX_SERVICE_PERIOD;
+    return wii_gx_tick(&gx);
+}
+/* One field: scanout, services, the last one before the boundary, the sleep.
+ * A game that waited for its core is as late as that made it. */
+static bool paced_field(void) {
+    if(!field() || !service())return false;
+    /* A core that fits is done before the field is over. */
+    for(int n=0;spy.cost_ms<=period_ms && renderer.tag-renderer.last_out>1 && n<50000;++n) {
+        pause_us(20);if(!service())return false;
+    }
+    if(spy.cost_ms<=period_ms) {
+        if(!service() || !service())return false;
+        (void)wii_remix_worker_done(true);
+    }
+    if(!last_service())return false;
+    const bool waited=!wii_remix_pending();
+    game_ms+=waited && spy.cost_ms>period_ms?spy.cost_ms:period_ms;
+    return true;
+}
+static bool paced_fields(unsigned count) {
+    while(count--)if(!paced_field())return false;
+    return true;
+}
+/* A core that needs longer than a field, until the adapter reads ahead. */
+static bool go_ahead(void) {
+    spy.cost_ms=1.5*period_ms;
+    return paced_fields(300);
+}
+static void check_read_ahead(void) {
+    renderer.width=16;renderer.height=8;renderer.flags=GC_WII_NATIVE_PICTURE_SCENE;renderer.with_overlay=true;
+    renderer.tagged=spy.tagged=true;renderer.tag=renderer.last_out=0;
+    machine.pacing.period_seconds=period_ms/1e3;machine.vi.core_clock=729000000;
+    spy.mode=DOUBLE_SIZE;
+    game_thread=true;wii_remix_worker_set_clock(simulated_clock);
+    /* A core that fits: every picture within its own field, for good. */
+    spy.cost_ms=.9*period_ms;
+    for(int n=0;n<300;++n){CHECK(paced_field() && !wii_remix_pending() && renderer.last_out==renderer.tag);if(failures)return;}
+    CHECK(renderer.most_waiting==1);
+    /* One slow stretch is not enough. */
+    spy.cost_ms=1.5*period_ms;CHECK(paced_fields(100));
+    spy.cost_ms=.9*period_ms;CHECK(paced_fields(120) && !wii_remix_pending());
+    /* A core that keeps the game late: one more picture is read, no more. */
+    CHECK(go_ahead());
+    CHECK(renderer.most_waiting==2 && !renderer.order_errors && !spy.mismatches && !spy.overlaps);
+    CHECK(wii_remix_pending());if(failures)return; /* the steps below need it */
+    /* Step by step. The core is slow, the game passes the boundary. */
+    wii_remix_cancel();renderer.last_out=renderer.tag;reading.begun=false; /* nothing is with the core */
+    spy.gate=true;
+    unsigned given=renderer.presents,reads=renderer.reads;
+    CHECK(field() && service() && last_service() && renderer.presents==given && renderer.reads==reads+1);
+    if(renderer.presents!=given){spy.gate=false;return;}
+    CHECK(field() && service() && last_service() && renderer.presents==given && renderer.reads==reads+2);
+    spy.gate=false;
+    for(int n=0;renderer.presents==given && n<5000;++n){pause_us(200);CHECK(service());}
+    CHECK(renderer.presents==given+1 && renderer.last_out==renderer.tag-1);
+    /* Even a core that is done keeps the regular time: after the next read. */
+    pause_us(20000);CHECK(service() && last_service() && renderer.presents==given+1 && wii_remix_pending());
+    CHECK(field() && renderer.presents==given+1 && renderer.reads==reads+3);
+    for(int n=0;renderer.presents==given+1 && n<5000;++n){pause_us(200);CHECK(service());}
+    CHECK(renderer.presents==given+2);
+    /* Two pictures out: the third read waits until the first is shown. */
+    spy.delay_us=20000;
+    CHECK(field() && field() && field());
+    CHECK(renderer.most_waiting==2 && renderer.tag-renderer.last_out==2 && !renderer.order_errors);
+    /* The picture changes size with the old one still out. */
+    spy.delay_us=2000;renderer.width=48;renderer.height=16;
+    CHECK(field() && renderer.tag-renderer.last_out==2 && paced_fields(3) && renderer.out_width==96 && renderer.out_height==32);
+    renderer.width=16;renderer.height=8;CHECK(paced_fields(3) && renderer.out_width==32);
+    /* A picture that cannot be read is shown after the ones before it. */
+    unsigned stock=shown.presents;
+    renderer.refuse_read=true;CHECK(field());renderer.refuse_read=false;
+    CHECK(shown.presents==stock+1 && stock_shown() && !wii_remix_pending() && renderer.last_out==renderer.tag);
+    /* A restored state forgets both. */
+    CHECK(field() && field() && renderer.tag-renderer.last_out==2);
+    given=renderer.presents;wii_remix_cancel();
+    CHECK(!wii_remix_pending() && !spy.busy && renderer.presents==given);renderer.last_out=renderer.tag;reading.begun=false;
+    CHECK(paced_fields(3) && !renderer.order_errors);
+    /* It goes back by itself once the core fits, and not before some seconds
+     * of that. */
+    spy.delay_us=0;spy.cost_ms=.9*period_ms;CHECK(paced_fields(400) && wii_remix_pending());
+    int until=0;while(wii_remix_pending() && until<1000){CHECK(paced_field());++until;}
+    CHECK(until<1000 && !wii_remix_pending() && paced_fields(5) && !wii_remix_pending() && renderer.last_out==renderer.tag);
+    CHECK(!renderer.order_errors && !spy.mismatches && !spy.overlaps && renderer.most_waiting==2);
+    /* Nothing paces the game: every picture in its own field again. */
+    CHECK(go_ahead() && wii_remix_pending());machine.pacing.period_seconds=0;
+    CHECK(field() && renderer.last_out==renderer.tag-1 && finish_services() && renderer.last_out==renderer.tag);
+    machine.pacing.period_seconds=period_ms/1e3;
+    /* The device goes with one picture waiting: both are shown as read. */
+    CHECK(go_ahead() && wii_remix_pending());
+    wii_remix_cancel();renderer.last_out=renderer.tag;reading.begun=false;
+    spy.delay_us=20000;spy.mode=DEVICE_LOSS;given=renderer.presents;stock=shown.presents;
+    CHECK(field() && field() && renderer.presents==given && wii_remix_active());
+    CHECK(field() && renderer.presents==given+2 && !wii_remix_active() && !wii_remix_pending());
+    CHECK(renderer.out_width==16 && renderer.last_out==renderer.tag && shown.presents==stock+1 && stock_shown());
+    /* Off with two pictures out. */
+    spy.mode=DOUBLE_SIZE;
+    CHECK(wii_remix_activate_package("example-game-us",NULL,"/packages/example",NULL,0)==RRMX_STATUS_OK);
+    CHECK(go_ahead());spy.delay_us=20000;CHECK(field() && field() && renderer.tag-renderer.last_out==2);
+    given=renderer.presents;wii_remix_shutdown();
+    CHECK(!wii_remix_pending() && !spy.busy && !spy.destroyed_busy && renderer.presents==given && !renderer.capture);
+    CHECK(!renderer.order_errors && !spy.mismatches && !spy.overlaps && !spy.order_errors && renderer.most_waiting==2 && !renderer.lost_reads);
+    spy.delay_us=0;spy.cost_ms=0;wii_remix_worker_set_clock(NULL);machine.pacing.period_seconds=0;renderer.tagged=spy.tagged=false;
+}
+
 int main(int argc,char** argv) {
+    setvbuf(stdout,NULL,_IONBF,0); /* say what failed even after a crash */
     if(argc!=2 || snprintf(log_path,sizeof log_path,"%s/wii_remix_capture_stderr.txt",argv[1])>=(int)sizeof log_path)return 2;
     if(!freopen(log_path,"w",stderr))return 2;
     CHECK(cpu_init(&cpu));wii_machine_init(&machine,&cpu);
@@ -486,6 +647,11 @@ int main(int argc,char** argv) {
     wii_remix_shutdown();
     CHECK(!wii_remix_active() && spy.creates==4 && spy.destroys==4);
     CHECK(scanout() && stock_shown());
+    /* The queue ahead of the core. */
+    CHECK(wii_remix_attach(&presentation,&pictures)==&presentation);
+    CHECK(wii_remix_activate_package("example-game-us",NULL,"/packages/example",NULL,0)==RRMX_STATUS_OK);
+    check_read_ahead();
+    CHECK(guest_untouched() && !wii_remix_attach(NULL,NULL));
     /* A core is linked here, so version text gains its tag. */
     char version[64];
     CHECK(!strcmp(wii_remix_format_build_version("0.1.2",version,sizeof version),"0.1.2+recording-1"));
