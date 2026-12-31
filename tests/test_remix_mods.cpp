@@ -93,7 +93,7 @@ int main(int argc,char** argv) {
 #if WIILLR_VISUAL_REMIX
     static unsigned char picture[32*8*2];
     std::memset(picture,0x60,sizeof picture);
-    const auto remixed=[&]{return wii_remix_scanout(picture,32,8,64,false)!=nullptr;};
+    const auto remixed=[&]{return wii_remix_scanout(picture,32,8,64,0,nullptr)!=nullptr;};
     CHECK(!wii_remix_active() && !remixed());
 
     // Switched on by the player, committed, activated: the remix is live.
@@ -102,7 +102,6 @@ int main(int argc,char** argv) {
     CHECK(mods->commit(mods->ctx,image.string().c_str()));
     CHECK(wii_mod_catalog_activate());
     CHECK(wii_remix_active());
-    CHECK(!remixed()); // the first scanout is shown as it is
     CHECK(remixed());
     // The running choice stays through a later catalog window.
     CHECK(wii_mod_catalog_open(root.string().c_str(),Game,digest,false));

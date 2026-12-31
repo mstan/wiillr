@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "gcnllr/native_presentation.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -35,17 +36,19 @@ extern "C" {
 int wii_remix_activate_package(const char* game_id,const char* display_name,
                                const char* package_root,char* error,size_t error_capacity);
 bool wii_remix_active(void);
-/* One finished scanout, at present time. yuy2 is never modified. enhanced
- * says the renderer showed its own larger picture (title margins or a higher
- * internal resolution) for the previous scanout; the remix stands down while
- * it does. Returns width*height*2 packed YUY2 bytes (stride width*2) to show
- * instead, or NULL to show yuy2 as it is. The pointer stays valid until the
- * next call or wii_remix_shutdown(). */
+/* One finished scanout, at present time. yuy2 is never modified. xfb_address
+ * is where it lies in console memory; margins the title drew for that address
+ * are part of the picture the remix works on. Returns width*height*2 packed
+ * YUY2 bytes (stride width*2) to show instead, or NULL to show yuy2 as it is.
+ * *view_width is the width the returned picture stands for at this height: it
+ * is larger than width when margins were squeezed in with it. The pointer
+ * stays valid until the next call or wii_remix_shutdown(). */
 const uint8_t* wii_remix_scanout(const uint8_t* yuy2,uint32_t width,uint32_t height,
-                                 uint32_t stride,bool enhanced);
-/* The renderer, view or internal resolution may have changed: show the next
- * scanout as it is, so the following `enhanced` answer is a fresh one. */
-void wii_remix_recheck(void);
+                                 uint32_t stride,uint32_t xfb_address,uint32_t* view_width);
+/* The same presentation service, with the margin pictures a title hands to it
+ * also kept for the remix while one is active. Every call is passed on
+ * unchanged. NULL forgets the service and the margins and returns NULL. */
+const GcWiiNativePresentationApi* wii_remix_watch_presentation(const GcWiiNativePresentationApi* service);
 /* The scanout was shown from a renderer-owned copy that has no bytes in
  * memory. Says so once per activation; nothing else happens. */
 void wii_remix_note_resident(void);

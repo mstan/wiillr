@@ -84,6 +84,11 @@ commits nothing, so no remix runs there.
 - The renderer takes a console-size scanout. A remix picture that is a whole
   number of times larger is averaged down to it. Any other size is not shown,
   and one line says so.
+- Margins a title draws beside the scanout (widescreen) are part of the picture
+  the core gets. The adapter keeps a copy of each margin view the renderer
+  accepted, by display buffer, and puts it around the scanout. The remixed
+  wide picture is handed to the renderer with the display aspect set to its
+  shape for that scanout, unless the title set the aspect itself.
 - The core is created in 3D mode and gets the frame size with an empty draw
   list each frame. See the limits below.
 
@@ -98,14 +103,14 @@ commits nothing, so no remix runs there.
   would need the service to export, for each display copy: the retail draws
   with their screen bounds and texture identity, the EFB depth as it was at the
   copy, and the projection in use.
-- Console resolution only. The remix works on the 1x VI scanout. While the
-  renderer shows its own larger picture (title-drawn widescreen margins, or
-  Mods > Internal resolution above 1x) the remix stands down and one line says
-  so. This is checked from the renderer's answer for the previous scanout, and
-  again after a title start and after the in-session settings window. A title
-  that begins drawing its own margins in the middle of play is noticed only
-  when the core leaves a frame unchanged or at the next such check; until then
-  the remixed 4:3 scanout is shown without those margins.
+- Console resolution only. The remix works on the 1x VI scanout. With
+  Mods > Internal resolution above 1x, a remixed scanout is shown at 1x; a
+  scanout the core leaves unchanged is shown as the renderer has it.
+- A view with title margins has to fit one scanout, so it is squeezed to the
+  console's width and shown at its own shape. It loses horizontal detail: a
+  856 column view becomes 640 columns.
+- Margins are used as the title drew them. The renderer's vertical copy filter
+  is not applied to them.
 - Builds with `WIILLR_NATIVE_OUTPUT` keep scanouts on the GPU when they can.
   Those scanouts have no bytes in memory and are shown unremixed. One line says
   so.
@@ -130,8 +135,8 @@ The option adds these to CTest:
   recording core and a recording renderer. Inactive does nothing; the core gets
   the engine's own decode of the scanout and an empty frame description; the
   renderer gets the guest's bytes or the remixed ones; untouched pixel pairs
-  stay bit-exact; guest memory is never written; other picture sizes; the
-  stand-down cases; device loss.
+  stay bit-exact; guest memory is never written; other picture sizes; title
+  margins and the display aspect; device loss.
 - `wii_remix_stub_notice`: the default link. Notice path and untouched version
   text.
 - `wii_remix_sample_packages`: the public sample core. The sample pack, the
