@@ -10,18 +10,15 @@ Original implementation: GPL-3.0-or-later, see ../LICENSE.
 from __future__ import annotations
 
 import argparse
-import gzip
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 from urllib.parse import urlsplit
 
@@ -31,7 +28,7 @@ from product import load as load_product, pipeline_target
 import maintainer_tools
 import release_policy
 from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
-    sha, stream_sha, regular, copy_file, copy_tree, lookup, PE,
+    sha, regular, copy_file, copy_tree, lookup, PE,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
 import collect_licenses
 
@@ -116,34 +113,24 @@ def package_provenance(products: dict, repo: Path, engine: Path,
             'packaging': {'repository': source_repository(engine), 'commit': source_revision(engine)}}
 
 
-def archive(stage: Path, output: Path, platform: str, *, path_policy=None) -> dict:
+def archive(stage: Path, output: Path, platform: str, *, path_policy=None, version="", sources=None) -> dict:
     expected = members(stage,path_policy=path_policy)
     require(expected, "Package is empty")
     epoch = max(315532800, int(os.environ.get("SOURCE_DATE_EPOCH", "946684800")))
-    partial = output.with_name(output.name + ".part")
-    require(not partial.exists(), f"A previous partial archive needs inspection: {partial}")
-    prefix = stage.name + "/"
-    if platform == "linux":
-        with partial.open("xb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
-            for name in expected:
-                p = stage / name; info = tf.gettarinfo(str(p), prefix + name)
-                info.uid = info.gid = 0; info.uname = info.gname = ""; info.mtime = epoch
-                info.mode = 0o755 if p.stat().st_mode & stat.S_IXUSR else 0o644
-                with p.open("rb") as f:
-                    tf.addfile(info, f)
-        with tarfile.open(partial, "r:gz") as tf:
-            found = {i.name: i for i in tf.getmembers()}
-            require(set(found) == {prefix + n for n in expected}, "Tar member set differs")
-            for name, e in expected.items():
-                info = found[prefix + name]; require(info.isfile(), f"Invalid tar member: {name}")
-                with tf.extractfile(info) as f:
-                    require(stream_sha(f) == e["sha256"], f"Tar content differs: {name}")
-    else:
-        from recomp_archive import write_zip
-        hashes = {name: entry["sha256"] for name, entry in expected.items()}
-        write_zip(stage, partial, prefix=stage.name, hashes=hashes, level=6, epoch=epoch)
-    require(members(stage,path_policy=path_policy) == expected, "Staging files changed during packaging")
-    os.replace(partial, output)
+    from recomp_archive import stage_payload, write_entries, write_tar_gz
+    hashes = {name: entry["sha256"] for name, entry in expected.items()}
+    data = stage_payload(stage, files=hashes, hashes=hashes, version=version, sources=sources,
+                         notices=[name for name in hashes if name.startswith("LICENSES/")])
+    # Do not replace a previous build until the stage has also been rechecked.
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        candidate = Path(folder) / output.name
+        if platform == "linux":
+            write_tar_gz(candidate, data, prefix=stage.name, level=9, epoch=epoch,
+                         normalize_modes=True, gzip_epoch=0)
+        else:
+            write_entries(candidate, data, prefix=stage.name, epoch=epoch)
+        require(members(stage, path_policy=path_policy) == expected, "Staging files changed during packaging")
+        os.replace(candidate, output)
     return {"archive": output.name, "sha256": sha(output), "bytes": output.stat().st_size, "files": expected}
 
 
@@ -305,7 +292,8 @@ def main(argv=None):
             project_files=project_payloads,provenance=provenance,build_dir=build,program_roles=program_roles)
         (stage/'PACKAGE-RECEIPT.json').write_text(json.dumps(provenance,indent=2)+'\n',encoding='utf-8')
         collect_licenses.verify(stage,notices)
-        report = archive(stage, artifact, args.platform,path_policy=path_policy)
+        report = archive(stage, artifact, args.platform, path_policy=path_policy,
+                         version=args.version, sources=provenance)
         report['source_identity'] = provenance
         report.update(product=args.product, version=args.version, platform=args.platform, arch=args.arch, dependency_closure=closure)
         artifact.with_name(artifact.name + ".manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
