@@ -220,7 +220,9 @@ bool wii_motion_apply(WiiBluetoothInput* input,const CPUState* cpu,bool keyboard
     remote.ir_pose=0;
     remote.accel[0]=remote.accel[1]=512;remote.accel[2]=616;
     const auto neutral=[&](){
-        remote.buttons=0;remote.nunchuk=wii_nunchuk_neutral();remote.pointing=false;
+        remote.buttons=0;
+        if(remote.nunchuk.attached)remote.nunchuk=wii_nunchuk_neutral();
+        remote.pointing=false;
     };
     if(!focused) {
         wii_motion_release();neutral();return false;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/gx.h"
 #include "gcnllr/native_display.h"
+#include "gcnllr/hitch_ring.h"
 #include "debug/cost_ring.h"
 #include "wiillr/pointer.h"
 #include "wiillr/remote_input.h"
@@ -39,7 +40,14 @@ bool wii_gx_output_totals(WiiGx* g,u64* frame,u64* staging,u64* layers) {
 #else
 static void product_gx_bind(WiiGx* g){(void)g;}
 static const char* product_gx_caption(const WiiGx* g){(void)g;return "Wii";}
-static bool product_gx_sideways(const WiiGx* g){(void)g;return false;}
+static bool product_gx_sideways(const WiiGx* g){
+    (void)g;
+#ifdef WIILLR_DISC_SIDEWAYS_REMOTE
+    return true;
+#else
+    return false;
+#endif
+}
 static bool product_gx_widescreen(const WiiGx* g){(void)g;return false;}
 static bool product_gx_typing(const WiiGx* g){(void)g;return false;}
 static bool product_gx_start(WiiGx* g){(void)g;return true;}
@@ -313,12 +321,25 @@ static int resolve(void* user,u32 address,u32 size,GcnllrNativeGxMemory* range) 
     if(!data || available<size || gcn_mem_resolve(g->cpu,address,&original_available)!=data)return 0;
     *range=(GcnllrNativeGxMemory){data,physical,available};return 1;
 }
+static int resolve_source(void* user,u32 address,u32 size,GcnllrNativeGxMemory* range) {
+    if(!resolve(user,address,size,range))return 0;
+    const u32 at=range->physical_address;
+    const u8* reader=wii_gx_output_reader(user,at>=0x10000000u);
+    if(reader)range->bytes=(u8*)(reader+(at&0x0fffffffu));
+    return 1;
+}
 static int locate(void* user,const void* pointer,u32 size,u32* physical) {
     WiiGx* g=user;const uintptr_t p=(uintptr_t)pointer;
     const uintptr_t starts[]={(uintptr_t)g->cpu->ram,(uintptr_t)g->cpu->mem2};
     const u32 sizes[]={g->cpu->ram_size,g->cpu->mem2_size},bases[]={0,0x10000000u};
     for(unsigned n=0;n<2;n++)if(p>=starts[n] && p-starts[n]<sizes[n] && size<=sizes[n]-(p-starts[n])) {
         *physical=bases[n]+(u32)(p-starts[n]);return 1;
+    }
+    for(unsigned n=0;n<2;n++) {
+        const uintptr_t start=(uintptr_t)wii_gx_output_reader(g,n);
+        if(start && p>=start && p-start<sizes[n] && size<=sizes[n]-(p-start)) {
+            *physical=bases[n]+(u32)(p-start);return 1;
+        }
     }
     return 0;
 }
@@ -331,7 +352,7 @@ static int write_copy(void* user,u32 address,const u8* bytes,u32 size,u32 flags,
     WiiGx* g=user;GcnllrNativeGxMemory range;
     if(!resolve(user,address,size,&range))return 0;
     if(!(flags&GCNLLR_NATIVE_GX_COPY_MATERIALIZING) && !wii_gx_output_prepare(g,address,size))return 0;
-    memcpy(range.bytes,bytes,size);
+    if(!wii_gx_output_store(g,address,range.bytes,bytes,size))return 0;
     if((flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) && width && height && stride>=width*2ull &&
        (u64)stride*(height-1)+width*2ull<=size) {
         g->copy_address=address;g->copy_width=width;g->copy_height=height;g->copy_stride=stride;
@@ -390,11 +411,16 @@ bool wii_gx_start(WiiGx* g,WiiMachine* m,CPUState* cpu,const char* library,const
         .resolve_memory=resolve,.locate_memory=locate};
 #if WIILLR_NATIVE_OUTPUT
     if(wii_gx_output_open(g)) {
-        config.own_copy=wii_gx_output_own;config.pending_read=wii_gx_output_pending;config.prepare_read=wii_gx_output_prepare;
+        config.own_copy=wii_gx_output_own;config.pending_read=wii_gx_output_pending;config.prepare_read=wii_gx_output_observe;
+        config.resolve_memory=resolve_source;
         if(g->api->capabilities&GCNLLR_NATIVE_GX_SERIAL_RAM_WRITES)
             config.memory_epoch=wii_gx_output_epoch;
     } else fprintf(stderr,"Native output ownership unavailable; retaining eager copy floor\n");
 #endif
+    gcn_hitch_reset();
+    typedef void (*SetHitchSink)(GcnHitchEmit,GcnHitchCount);
+    SetHitchSink sink=(SetHitchSink)wii_gx_extension(g,"gcnllr_native_gx_set_hitch_sink");
+    if(sink)sink(gcn_hitch_record,gcn_hitch_count);
     if(!g->api->start(&config)) {wii_gx_stop(g);return false;}
 #ifdef _WIN32
     GcWiiNativeVideoGetApi video_get=g->library?(GcWiiNativeVideoGetApi)GetProcAddress((HMODULE)g->library,"gc_wii_native_video_get_api"):NULL;
@@ -444,6 +470,8 @@ bool wii_gx_tick(WiiGx* g) {
 #endif
     if(g->api->service && !g->api->service())return false;
     if(g->machine->fields!=g->scanouts) {
+        // The renderer supplies present IDs. VI fields can repeat a frame.
+        gcn_hitch_context(g->machine->fields,0);
 #if defined(WIILLR_FRAME_PROJECTION) && WIILLR_GX_NATIVE
         if(players.owner==g && players.scale) {
             const float scale=players.scale(g->cpu);
@@ -580,6 +608,9 @@ void wii_gx_stop(WiiGx* g) {
     }
     if(g->api)g->api->stop();g->api=NULL;
     if(g->library) {
+        typedef void (*SetHitchSink)(GcnHitchEmit,GcnHitchCount);
+        SetHitchSink sink=(SetHitchSink)wii_gx_extension(g,"gcnllr_native_gx_set_hitch_sink");
+        if(sink)sink(NULL,NULL);
 #ifdef _WIN32
         FreeLibrary((HMODULE)g->library);
 #else

@@ -18,6 +18,17 @@ endif()
 set(WIILLR_NATIVE_FUNCTIONS ON CACHE INTERNAL "Bound shared native function catalog")
 set(_output "${CMAKE_CURRENT_BINARY_DIR}/dol-functions")
 set(_generator "${_output}/emitter")
+# A development provider may live in another checkout. CMake binds the
+# emitter cache to its source path, independently of the generated catalog.
+if(EXISTS "${_generator}/CMakeCache.txt")
+  file(STRINGS "${_generator}/CMakeCache.txt" _emitter_home REGEX "^CMAKE_HOME_DIRECTORY:INTERNAL=" LIMIT_COUNT 1)
+  string(REGEX REPLACE "^CMAKE_HOME_DIRECTORY:INTERNAL=" "" _emitter_home "${_emitter_home}")
+  if(NOT _emitter_home STREQUAL _provider)
+    string(SHA256 _provider_id "${_provider}")
+    string(SUBSTRING "${_provider_id}" 0 12 _provider_id)
+    set(_generator "${_output}/emitter-${_provider_id}")
+  endif()
+endif()
 set(_tool "${_generator}/dolrecomp${CMAKE_EXECUTABLE_SUFFIX}")
 function(_generate)
   execute_process(COMMAND ${ARGV} COMMAND_ERROR_IS_FATAL ANY)
@@ -116,11 +127,28 @@ target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_GUARDED_ADDRESSES=
   DR_NATIVE_WRITE_ONLY_MASK=3u DR_NATIVE_STORE_MAP_ONLY=1 DR_NATIVE_RAM_VIEW=1
   DR_NATIVE_PRIVATE_GATHER_ADMISSION=1
   DR_NATIVE_STACK_SPANS=1 DR_NATIVE_LINEAR_MEM1=1 DR_NATIVE_DIRECT_PAGE_VALUE=1u)
+if(WIILLR_NATIVE_OUTPUT AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  # Older function providers keep observing reads on the protected view.
+  file(STRINGS "${_provider}/src/backend/native_function_abi.h" _read_spans
+       REGEX "dr_native_read_span\\(" LIMIT_COUNT 1)
+  file(STRINGS "${_provider}/src/backend/native_function_abi.h" _store_spans
+       REGEX "dr_native_store_span" LIMIT_COUNT 1)
+  if(_store_spans AND _store_alias AND _read_alias)
+    target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_READ_SPANS=2)
+  elseif(_read_spans AND _read_alias)
+    target_compile_definitions(wii_dol_functions PUBLIC DR_NATIVE_READ_SPANS=1)
+  endif()
+endif()
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(wii_dol_functions PRIVATE -ffp-contract=off -fexceptions)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(wii_dol_functions PUBLIC Threads::Threads)
+if(WIILLR_DISC_SCANOUT_PAIR)
+  list(JOIN WIILLR_DISC_SCANOUT_PAIR "," _scanout_pair)
+  set_property(SOURCE src/native.c APPEND PROPERTY COMPILE_DEFINITIONS
+    "WIILLR_SCANOUT_PAIR=${_scanout_pair}")
+endif()
 if(WIILLR_DISC_JUT_PROFILE)
   set_property(SOURCE src/native.c APPEND PROPERTY COMPILE_DEFINITIONS
     "WIILLR_JUT_PROFILE=\"${WIILLR_DISC_JUT_PROFILE}\"")

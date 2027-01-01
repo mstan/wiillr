@@ -7,6 +7,7 @@
 #include <gcnllr/resident_memory.h>
 #include <cpu/native_code.h>
 #include <memory/reservation.h>
+#include <memory/write_epoch.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -40,11 +41,15 @@ typedef struct {
     u8* ram;
     u32 ram_size,bank2_size;
     u8* bank2;
+    const u8 *read1,*read2;
+    u8 *writer1,*writer2;
+    u64 disjoint_reads,disjoint_stores;
     const GcWiiNativeOutputApi* completion;
     u32 page_size,page_count;
     DWORD thread;
     void* handler;
-    bool materializing,failed;
+    u64 materializing;
+    bool failed;
     u64 faults,eager_copies,resident_presents;
 #if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
     u64 page_aligned,shared_edges;
@@ -55,6 +60,7 @@ typedef struct {
 #endif
 } Output;
 static Output* active;
+u8 dr_native_read_pages[1u<<17];
 static bool completion_owner(const Output* o,const WiiGx* g) {
     /* Foreign threads must neither publish nor poison owner-thread state. */
     return o && o==active && GetCurrentThreadId()==o->thread && o->gx==g &&
@@ -89,6 +95,36 @@ static bool offset_for(const Output* o,u32 at,u32 size,u32* offset) {
     if(local>=o->bank2_size || size>o->bank2_size-local)return false;
     *offset=o->ram_size+local;return true;
 }
+u8* dr_native_read_span(u8* primary,u32 physical,unsigned size) {
+    Output* o=active;
+    u32 offset;
+    if(!o || o->failed || o->materializing || GetCurrentThreadId()!=o->thread ||
+       !offset_for(o,physical,size,&offset))return primary;
+    const bool second=offset>=o->ram_size;
+    const u32 local=second?offset-o->ram_size:offset;
+    const u8* alias=second?o->read2:o->read1;
+    if(!alias || primary!=(second?o->bank2:o->ram)+local ||
+       gcn_resident_memory_owned_range(o->memory,offset,size))return primary;
+    ++o->disjoint_reads;
+    return (u8*)(alias+local);
+}
+/* A mixed window is writable. Do not expose the read-only view to it.
+ * The caller has already admitted a direct, single-page store. Only the
+ * live owner can prove that every byte misses every retained row. */
+u8* dr_native_store_span(u8* primary,u32 physical,unsigned size) {
+    Output* o=active;
+    u32 offset;
+    if(!o || GetCurrentThreadId()!=o->thread || o->failed || o->materializing ||
+       !size || size>4096 || (physical&4095u)>4096u-size ||
+       !offset_for(o,physical,size,&offset) || o->armed[offset/o->page_size]!=1)return primary;
+    const bool second=offset>=o->ram_size;
+    const u32 local=second?offset-o->ram_size:offset;
+    u8* alias=second?o->writer2:o->writer1;
+    if(!alias || primary!=(second?o->bank2:o->ram)+local ||
+       gcn_resident_memory_owned_range(o->memory,offset,size))return primary;
+    ++o->disjoint_stores;
+    return alias+local;
+}
 static bool dedicated_bank(u8* ptr,u32 size,u32 page) {
     MEMORY_BASIC_INFORMATION info;
     return ptr && size && !((uintptr_t)ptr%page) && !(size%page) &&
@@ -109,6 +145,10 @@ static bool protect_range(Output* o,u32 first,u32 limit,bool enable) {
         if(!VirtualProtect(base,(size_t)(page-begin)*o->page_size,
                            arm?PAGE_NOACCESS:PAGE_READWRITE,&before))return false;
         memset(o->armed+begin,arm,page-begin);
+        if(o->page_size==4096 && (begin<split?o->read1:o->read2)) {
+            const u32 index=begin<split?begin:(0x10000000u>>12)+(begin-split);
+            memset(dr_native_read_pages+index,arm,page-begin);
+        }
     }
     return true;
 }
@@ -152,9 +192,9 @@ static bool materialize(void* user,const GcnResidentCopy* copy) {
     // The materializer only writes its real retained bytes. Its callback must
     // bypass access guards; no guest access occurs until protection is restored.
     if(!protect_rows(o,&copy->destination,false))return false;
-    o->materializing=true;
+    o->materializing=copy->token;
     const bool ok=o->gx->api->materialize_copy(copy->token)!=0;
-    o->materializing=false;
+    o->materializing=0;
     if(!ok) {o->failed=true;(void)protect_rows(o,&copy->destination,true);}
     return ok;
 }
@@ -259,10 +299,18 @@ bool wii_gx_output_open(WiiGx* g) {
         o->bank2=g->cpu->mem2;o->bank2_size=g->cpu->mem2_size;
     }
     o->page_size=page;o->page_count=(o->ram_size+o->bank2_size)/page;o->thread=GetCurrentThreadId();
+#if WIILLR_RAM_ALIAS
+    o->read1=gcn_mem1_read_alias(o->ram);
+    o->read2=gcn_mem1_read_alias(o->bank2);
+#if WIILLR_RAM_STORE_ALIAS
+    o->writer1=gcn_mem1_store_alias(o->ram);
+    o->writer2=gcn_mem1_store_alias(o->bank2);
+#endif
+#endif
     o->pages=calloc(o->page_count,1);o->armed=calloc(o->page_count,1);
     if(o->pages && o->armed) {
         const GcnResidentMemoryConfig c={o->ram_size+o->bank2_size,page,32,o->pages,o->page_count,materialize,release,o};
-        o->memory=gcn_resident_memory_create(&c);
+        o->memory=gcn_resident_memory_create_gpu(&c);
     }
     if(o->memory)o->handler=AddVectoredExceptionHandler(1,observe);
     if(!o->handler) {if(o->memory)gcn_resident_memory_destroy(o->memory);free(o->pages);free(o->armed);free(o);return false;}
@@ -274,6 +322,11 @@ bool wii_gx_output_close(WiiGx* g) {
     if(GetCurrentThreadId()!=o->thread || !gcn_resident_memory_flush(o->memory) || !protect_range(o,0,o->page_count,false) ||
        !gcn_resident_memory_destroy(o->memory))return false;
     o->memory=NULL;RemoveVectoredExceptionHandler(o->handler);active=NULL;g->output=NULL;
+    memset(dr_native_read_pages,0,sizeof dr_native_read_pages);
+#if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
+    fprintf(stderr,"[native-output] disjoint_stores=%llu\n",(unsigned long long)o->disjoint_stores);
+    fprintf(stderr,"[native-output] disjoint_reads=%llu\n",(unsigned long long)o->disjoint_reads);
+#endif
     fprintf(stderr,"[native-output] faults=%llu resident_presents=%llu eager_bank_copies=%llu\n",
         (unsigned long long)o->faults,(unsigned long long)o->resident_presents,(unsigned long long)o->eager_copies);
 #if GCN_COST_RING_ENABLED || WIILLR_DEVELOPMENT
@@ -317,8 +370,29 @@ int wii_gx_output_own(void* user,const GcnllrNativeGxCopy* c) {
     if(offset%o->page_size)++o->shared_edges;else ++o->page_aligned;
 #endif
     const GcnResidentRows rows={offset,c->row_bytes,c->rows,c->stride};
-    if(!gcn_resident_memory_publish(o->memory,c->token,&rows,NULL) || o->failed || !protect_rows(o,&rows,true))return 0;
+    const bool slice=!(c->flags&GCNLLR_NATIVE_GX_COPY_DISPLAY) &&
+        (g->api->capabilities&GCNLLR_NATIVE_GX_SLICED_TEXTURE_COPIES);
+    if(!(slice ? gcn_resident_memory_publish_slices(o->memory,c->token,&rows,NULL) :
+                 gcn_resident_memory_publish(o->memory,c->token,&rows,NULL)) ||
+       o->failed || !protect_rows(o,&rows,true))return 0;
     logical_write(g,c);return 1;
+}
+/* Renderer source reads always use the same coherent view, including
+ * cached array pointers. Only the machine owner examines exact coverage.
+ * CPU stores, write_copy and scanout retain the guarded primary mapping. */
+const u8* wii_gx_output_reader(WiiGx* g,unsigned bank) {
+    const Output* o=g->output;
+    return o?(bank?o->read2:o->read1):NULL;
+}
+int wii_gx_output_observe(void* user,u32 address,u32 size) {
+    WiiGx* g=user;Output* o=g->output;
+    const u32 at=address&0x1fffffffu;
+    if(!wii_gx_output_reader(g,at>=0x10000000u))
+        return wii_gx_output_prepare(user,address,size);
+    u32 offset;
+    if(o->failed || GetCurrentThreadId()!=o->thread || !offset_for(o,at,size,&offset))return 0;
+    if(!size || !gcn_resident_memory_owned_range(o->memory,offset,size))return 1;
+    return gcn_resident_memory_prepare_read(o->memory,offset,size) && !o->failed;
 }
 int wii_gx_output_pending(void* user,u32 address,u32 size) {
     WiiGx* g=user;Output* o=g->output;const u32 at=address&0x1fffffff;
@@ -357,7 +431,33 @@ bool wii_gx_output_bind_completion(WiiGx* g,const GcWiiNativeOutputApi* api){(vo
 int wii_gx_output_complete(WiiGx* g,const GcWiiNativeFrameApi* frame){return g?physical_complete(frame):0;}
 int wii_gx_output_own(void* g,const GcnllrNativeGxCopy* c){(void)g;(void)c;return 0;}
 int wii_gx_output_epoch(void* g,u32 a,u32 n,u64* e){(void)g;(void)a;(void)n;(void)e;return 0;}
+const u8* wii_gx_output_reader(WiiGx* g,unsigned bank){(void)g;(void)bank;return NULL;}
+int wii_gx_output_observe(void* g,u32 a,u32 n){return wii_gx_output_prepare(g,a,n);}
 int wii_gx_output_pending(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 0;}
 int wii_gx_output_prepare(void* g,u32 a,u32 n){(void)g;(void)a;(void)n;return 1;}
 int wii_gx_output_present(WiiGx* g,u32 a,u32 w,u32 h,u32 s){(void)g;(void)a;(void)w;(void)h;(void)s;return 0;}
 #endif
+
+bool wii_gx_output_store(WiiGx* g,u32 address,u8* dest,const u8* bytes,u32 size) {
+#if defined(_WIN32) && defined(_WIN64) && WIILLR_NATIVE_OUTPUT
+    Output* o=g->output;
+    if(o && o->materializing) {
+        /* A later copy may own part of this immutable image. Never restore
+         * the old bytes there, even if the new owner already retired. */
+        u32 offset,first,length;
+        if(!offset_for(o,address&0x1fffffffu,size,&offset))return false;
+        const u32 limit=offset+size;
+        u32 cursor=offset;
+        while(cursor<limit && gcn_resident_memory_next_span(o->memory,o->materializing,
+                                                           cursor,limit-cursor,&first,&length)) {
+            memcpy(dest+(first-offset),bytes+(first-offset),length);
+            cursor=first+length;
+        }
+        return true;
+    }
+#else
+    (void)g;(void)address;
+#endif
+    memcpy(dest,bytes,size);
+    return true;
+}

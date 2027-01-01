@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <diagnostics_server.h>
+#include <gcnllr/hitch_ring.h>
 #if WIILLR_PANEL
 #include <recomp_diagnostics/review_server.h>
 #endif
@@ -243,7 +244,12 @@ struct WiiControl {
     } catch(const std::runtime_error&) {
       out << "null";
     }
-    out << ",\"gpr\":[";
+    uint64_t duration[GCN_HITCH_CAUSE_COUNT], spans[GCN_HITCH_CAUSE_COUNT];
+    const auto causes=gcn_hitch_span_totals(duration,spans,GCN_HITCH_CAUSE_COUNT);
+    out << ",\"gx_spans\":{";
+    for(uint32_t i=0;i<causes;++i)
+        out << (i?",":"") << "\"" << gcn_hitch_cause_name(i) << "\":[" << duration[i] << "," << spans[i] << "]";
+    out << "},\"gpr\":[";
     for(unsigned i=0;i<32;++i)out << (i?",":"") << cpu->gpr[i];
     out << "],\"fpr_bits\":[";
     for(unsigned i=0;i<32;++i)out << (i?",":"") << std::bit_cast<u64>(cpu->fpr[i]);
@@ -665,7 +671,17 @@ extern "C" bool wii_control_poll(WiiControl* control) {
   }
   return !control->paused;
 }
-extern "C" void wii_control_stop(WiiControl* control){delete control;}
+extern "C" void wii_control_stop(WiiControl* control){
+  if(!control)return;
+  delete control;
+  const char* path=std::getenv("WIILLR_HITCH_DUMP");
+  if(path && *path) {
+    FILE* file=fopen(path,"wb");
+    const bool written=file && gcn_hitch_dump(file);
+    const bool closed=file && fclose(file)==0;
+    if(!written || !closed)fprintf(stderr,"Could not save GPU wait diagnostics\n");
+  }
+}
 #if WIILLR_DEVELOPMENT
 extern "C" WiiEntryProbe* wii_control_probe(WiiControl* control,bool (*select_entry)(u32)) {
   if(!control || !control->server)return nullptr;

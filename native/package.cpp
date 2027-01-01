@@ -255,7 +255,8 @@ void fresh_profile(const fs::path& destination,uint64_t title,unsigned local_uid
     for(unsigned n=0;n<4;++n)uid[8+n]=static_cast<unsigned char>(local_uid>>(24-8*n));
     write("sys/uid.sys",std::string(reinterpret_cast<const char*>(uid),sizeof uid));
     fresh_wc24(write);
-    const std::pair<const char*,unsigned char> entries[]={{"IPL.LNG",1},{"IPL.SND",1},{"IPL.AR",1},{"IPL.E60",1},{"IPL.PGS",0},{"BT.BAR",1},{"BT.MOT",1},{"BT.SPKV",88}};
+    // PAL60 conflicts with the USA/NTSC setting.txt created below.
+    const std::pair<const char*,unsigned char> entries[]={{"IPL.LNG",1},{"IPL.SND",1},{"IPL.AR",1},{"IPL.E60",0},{"IPL.PGS",0},{"BT.BAR",1},{"BT.MOT",1},{"BT.SPKV",88}};
     struct Setting {const char* name;unsigned type;std::string data;};
     std::vector<Setting> settings;
     for(const auto& [name,value]:entries)settings.push_back({name,3,std::string(1,char(value))});
