@@ -11,7 +11,7 @@ import stat
 
 
 PYTHON_TOOLS = (
-    "wiillr.py", "wii_inputs.py", "wii.py", "prepare_ppc.py", "install_wad.py",
+    "wiillr.py", "wii_inputs.py", "wii.py", "prepare_ppc.py", "menu_setup.py", "install_wad.py",
     "install_nand_dependency.py", "nand_profile.py", "wii_control.py", "maintainer_tools.py",
     "requirements-inputs.txt",
 )

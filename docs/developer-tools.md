@@ -109,6 +109,15 @@ are supported; MotionPlus and other extension types remain unsupported.
 
 ### Verified code preparation
 
+A source build for Wii Menu 4.3U also prepares the setup library linked by
+the Menu. Keep the matching Menu resources and shared content in the original
+system backup. The build resolves the shared library by its title metadata,
+decodes it, and applies its code relocations against the original export
+table. Only complete text pages enter the catalog. The running Menu still
+loads and links the library itself, and every native dispatch still requires
+a matching page. No recorded setup session is needed to build it.
+
+
 For Wii Menu 4.3U reverse engineering, the [source and annotation guide](https://github.com/mstan/wiillr/blob/wiillr-v0.1.1/docs/wii-menu-references.md)
 describes the version-verified symbol index and addressed disassembly. Its
 `tools/annotate_wii_menu.py` helper in the Wii Menu consumer runs from its source checkout; it does not
