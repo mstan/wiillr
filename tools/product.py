@@ -1,10 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Consumer-owned product policy; the engine only supplies developer tools."""
 from __future__ import annotations
-import json
+import sys
 from pathlib import Path
 import re
 import subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-platform-core'))
+from recomp_project import project_file, read_manifest
+
+
+def read_product(path):
+    return read_manifest(path, format="json")
+
 
 def load(path: Path | None, product: str) -> dict:
     if product == "wiillr" and path is None:
@@ -12,7 +20,7 @@ def load(path: Path | None, product: str) -> dict:
     if path is None:
         raise ValueError("Application builds require a consumer --product-file")
     path = path.resolve(strict=True)
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = read_product(path)
     if value.get("engine_product") != product:
         raise ValueError("Product description belongs to another consumer")
     for key in ("engine_product", "archive_prefix"):
@@ -29,10 +37,9 @@ def load(path: Path | None, product: str) -> dict:
         keys.append("pipeline_manifest")
     for key in keys:
         relative = Path(value[key])
-        resolved = (path.parent / relative).resolve(strict=True)
-        if relative.is_absolute() or ".." in relative.parts or not resolved.is_relative_to(path.parent):
+        if relative.is_absolute() or ".." in relative.parts:
             raise ValueError("Consumer path escapes product root: " + key)
-        value[key] = str(resolved)
+        value[key] = str(project_file(path.parent, relative).resolve(strict=True))
     value["product_file"] = str(path)
     if (path.parent / ".git").exists():
         value["source_revision"] = subprocess.check_output(

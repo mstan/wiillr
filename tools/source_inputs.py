@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib,json,os,re,subprocess,sys,tempfile
 from pathlib import Path
 from build import ROOT,build_command,configure_command,digest,find_tool,run
-from product import load
+from product import load, read_product
 
 DONORS={
     'recompcore':'https://github.com/chrissotraidis/RecompCore.git',
@@ -62,7 +62,7 @@ def original_programs(product:dict,directory:Path,providers:dict|None=None)->lis
     for name,provider in (providers if providers is not None else resolve_consumer(product,directory/'source-providers')).items():
         if not name.startswith('title:'):continue
         path=Path(provider['path'])/'product.json'
-        descriptions.append(json.loads(path.read_text(encoding='utf-8')))
+        descriptions.append(read_product(path))
     result=[]
     for description in descriptions:
         relative=Path(description['package']['Boot'])
