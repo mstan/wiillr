@@ -15,6 +15,45 @@ def unpack(data, offset):
     return struct.unpack_from('>I', data, offset)[0]
 
 
+def u8_members(data):
+    """Read program entries by index. Archive names never become host paths."""
+    if len(data) < 32:
+        raise ValueError('Truncated U8 header')
+    table, length, payload = struct.unpack_from('>III', data, 4)
+    end = table + length
+    if not (32 <= table <= end-12 and end <= payload <= len(data)):
+        raise ValueError('Invalid U8 metadata bounds')
+    root, parent, count = struct.unpack_from('>III', data, table)
+    names = table + 12*count
+    if root != 0x01000000 or parent or not count or names >= end:
+        raise ValueError('Invalid U8 root')
+    directories = [(0, count)]
+    for i in range(1, count):
+        while i >= directories[-1][1]:
+            directories.pop()
+        tag, offset, size = struct.unpack_from('>III', data, table+12*i)
+        start = names + (tag & 0xffffff)
+        stop = data.find(b'\0', start, end)
+        if stop < 0:
+            raise ValueError('Invalid U8 member name')
+        if tag >> 24 == 1:
+            if offset != directories[-1][0] or not i < size <= directories[-1][1]:
+                raise ValueError('Invalid U8 directory')
+            directories.append((i, size))
+        elif tag >> 24 or offset < payload or offset+size > len(data):
+            raise ValueError('Invalid U8 member bounds')
+        elif data[start:stop].lower().endswith(b'.rel'):
+            yield data[offset:offset+size]
+
+
+def programs(raw):
+    if raw[:4] == b'RARC':
+        return members(raw)
+    if raw[:4] == b'\x55\xaa\x38\x2d':
+        return u8_members(raw)
+    return (raw,)
+
+
 def members(data):
     # RARC directory entries reference other nodes. Only the bounded file
     # payload matters here. Names are never used as host paths.
@@ -62,7 +101,7 @@ def load(profile, source):
         raw = (source/f'module-{i}.bin').read_bytes()
         if hashlib.sha256(raw).hexdigest() != item['sha256']:
             raise ValueError('REL input differs from declared revision')
-        for payload in members(raw) if raw[:4] == b'RARC' else [raw]:
+        for payload in programs(raw):
             data = decode(YAZ0, payload, 8 << 20)[0] if payload[:4] == b'Yaz0' else payload
             h = struct.unpack_from('>19I', data)
             ident = h[0]

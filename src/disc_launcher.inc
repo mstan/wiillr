@@ -258,8 +258,11 @@ WiiDisc* wii_launcher_read_disc(const char* path,uint8_t** data,size_t* size,cha
         return NULL;
     }
     uint8_t boot[0x440],header[256];
-    if(!wii_disc_boot_header(disc,boot,sizeof boot) || memcmp(boot,WII_DISC_ID,6) ||
-       boot[6]!=WII_DISC_NUMBER || boot[7]!=WII_DISC_REVISION || wii_disc_ios(disc)!=WIILLR_GAME_PACKAGE_IOS)
+    /* The game partition may retain an earlier boot revision. The importer
+     * records the disc revision. Still verify the partition ID and DOL below. */
+    if(!wii_disc_matches_identity(disc,WII_DISC_ID,WII_DISC_NUMBER,WII_DISC_REVISION) ||
+       !wii_disc_boot_header(disc,boot,sizeof boot) || memcmp(boot,WII_DISC_ID,6) ||
+       wii_disc_ios(disc)!=WIILLR_GAME_PACKAGE_IOS)
         goto invalid;
     const uint64_t offset=4ull*disc_word(boot+0x420);
     if(!wii_disc_read(disc,offset,header,sizeof header))goto invalid;

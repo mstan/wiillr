@@ -39,7 +39,14 @@ bool wii_gx_output_totals(WiiGx* g,u64* frame,u64* staging,u64* layers) {
 #else
 static void product_gx_bind(WiiGx* g){(void)g;}
 static const char* product_gx_caption(const WiiGx* g){(void)g;return "Wii";}
-static bool product_gx_sideways(const WiiGx* g){(void)g;return false;}
+static bool product_gx_sideways(const WiiGx* g){
+    (void)g;
+#ifdef WIILLR_DISC_SIDEWAYS_REMOTE
+    return true;
+#else
+    return false;
+#endif
+}
 static bool product_gx_widescreen(const WiiGx* g){(void)g;return false;}
 static bool product_gx_typing(const WiiGx* g){(void)g;return false;}
 static bool product_gx_start(WiiGx* g){(void)g;return true;}

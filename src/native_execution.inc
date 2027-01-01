@@ -308,7 +308,7 @@ static void function_dirty(GcnNativeMachine* m) {
 #if defined(WIILLR_RSO_CATALOG)
 static void function_module_write(u32 offset,u32 size) {
     GcnNativeMachine* m=&runtime;
-    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,true))
+    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,RSO_WRITE))
         function_dirty(m);
 }
 #endif
@@ -320,7 +320,7 @@ static void function_invalidate(u32 address,u32 size) {
     if(offset<0xd00u)m->function_vectors=0;
     if(offset>=GC_MAIN_RAM_SIZE)return;
 #if defined(WIILLR_RSO_CATALOG)
-    function_module_write(offset,size);
+    if(rso_written(m,offset,size,RSO_INVALIDATE))function_dirty(m);
 #endif
     if(m->function_code_dirty)return;
     for(size_t i=0;i<dr_native_dol_code_count;++i) {
@@ -519,7 +519,7 @@ static bool function_admit(DrNativeCpu* native,u32 ea,unsigned bytes,bool writin
             if((gcn_native_store_pages[offset>>12] |
                 gcn_native_store_pages[(offset+bytes-1u)>>12])&GCN_NATIVE_STORE_OBSERVED) {
 #if defined(WIILLR_RSO_CATALOG)
-                if(rso_written(m,offset,bytes,false))return false;
+                if(rso_written(m,offset,bytes,RSO_PROBE))return false;
 #endif
                 for(size_t i=0;i<dr_native_dol_code_count;++i) {
                     const DrNativeCodeSection* section=dr_native_dol_code+i;
@@ -981,6 +981,7 @@ static int function_sample(char* buffer,unsigned capacity) {
            "\"cycles\":%llu,\"skipped\":%llu,\"skipped_no_thread\":%llu,\"services\":%llu,\"interrupts\":%llu,"
            "\"frame_checks\":%llu,\"frame_skipped\":%llu,"
            "\"task_checks\":%llu,\"task_skipped\":%llu,\"fp_traps\":%llu,\"saves\":%llu,\"switches\":%llu,\"resumes\":%llu,"
+           "\"self_saved\":%llu,\"self_interrupt\":%llu,"
            "\"restarts\":%llu,\"continuations\":%llu,\"withdrawals\":%llu,"
            "\"saved_landed\":%llu,\"irq_landed\":%llu,\"landing_failures\":%llu,\"rejected_tokens\":%llu,"
            "\"checked_pages\":%llu,\"checked_targets\":%llu,\"checked_cycles\":%llu,\"checked_rfi\":%llu,\"irq_returns\":%llu,\"irq_retries\":%llu,"
@@ -992,6 +993,7 @@ static int function_sample(char* buffer,unsigned capacity) {
         COUNT(function_idle.frame_checks),COUNT(function_idle.frame_skipped),
         COUNT(function_idle.task_checks),COUNT(function_idle.task_skipped),COUNT(function_fp_deliveries),COUNT(function_resume_events[GCN_RESUME_THREAD_SAVE]),
         COUNT(function_switches),COUNT(function_resume_events[GCN_RESUME_AFTER_FIBER_SWITCH]),
+        COUNT(function_resume_events[GCN_RESUME_SELF_SAVED]),COUNT(function_resume_events[GCN_RESUME_SELF_INTERRUPT]),
         COUNT(function_restarts),COUNT(function_continuations),COUNT(withdrawals),
         COUNT(landings[0]),COUNT(landings[1]),COUNT(landing_failures),COUNT(rejected_tokens),
         COUNT(checked_pages),COUNT(checked_targets),COUNT(checked_cycles),COUNT(checked_returns),

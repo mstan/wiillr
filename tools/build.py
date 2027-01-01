@@ -518,6 +518,19 @@ def main(argv: list[str] | None = None) -> int:
                 products["dependency_dirs"].append(str(Path(value).resolve()))
     products["dependency_dirs"] = list(dict.fromkeys(products["dependency_dirs"]))
     if game and os.name == "nt":
+        # Seed both packaging and unpackaged Play with one VC runtime set.
+        # Resolving each DLL independently can mix incompatible PATH copies
+        # with stale libraries in the incremental build directory.
+        crt = ("msvcp140.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+        candidates = [Path(os.environ[key]) for key in ("WIILLR_REDIST_DIR", "NATIVE_REDIST_DIR")
+                      if os.environ.get(key)]
+        candidates.extend(path for path in map(Path, products["dependency_dirs"])
+                          if path.match("Microsoft.VC*.CRT"))
+        runtime = next((folder for folder in candidates
+                        if all((folder / dll).is_file() for dll in crt)), None)
+        if runtime is None:
+            raise ValueError("Set WIILLR_REDIST_DIR to the complete Visual C++ x64 CRT redistributable directory")
+        products["runtime_libraries"].extend(str((runtime / dll).resolve()) for dll in crt)
         # Dawn loads these shader-compilation libraries dynamically; they are
         # absent from its PE import table and must be explicit packaging seeds.
         for name in ("dxcompiler.dll", "dxil.dll"):

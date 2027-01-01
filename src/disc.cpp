@@ -118,6 +118,10 @@ extern "C" bool wii_disc_read(WiiDisc* d,uint64_t offset,void* destination,size_
     }
 }
 extern "C" void wii_disc_close(WiiDisc* d){delete d;}
+extern "C" bool wii_disc_matches_identity(const WiiDisc* d,const char* id,uint8_t number,uint8_t revision) {
+    return d && id && d->disc->game_id()==id && d->disc->disc_number()==number &&
+           d->disc->disc_version()==revision;
+}
 extern "C" uint32_t wii_disc_ios(const WiiDisc* d){return d?d->ios:0;}
 extern "C" uint64_t wii_disc_partition(const WiiDisc* d){return d?d->partition:0;}
 extern "C" uint64_t wii_disc_size(const WiiDisc* d){return d?d->disc->size():0;}

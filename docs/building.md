@@ -24,7 +24,8 @@ A disc with dynamically linked REL v3 programs declares `original.disc.rel`
 in `product.json`. Set `count` to the number of distinct module IDs and
 `inputs` to an ordered list of objects with `path` (exact disc filesystem
 path) and `sha256` (digest of the original file). List each loose REL and
-each RARC containing RELs once. The build verifies the inputs, decodes
+each RARC or U8 archive containing RELs once. When loose boot modules
+are byte-identical to archived modules, declare the archive only. The build verifies the inputs, decodes
 Yaz0 through recomp-compression-core and generates native functions for
 the single executable section in each module. In the product CMake file,
 set `WIILLR_DISC_REL_LINK` and `WIILLR_DISC_REL_UNLINK` to the verified SDK

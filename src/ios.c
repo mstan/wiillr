@@ -273,6 +273,19 @@ static int di_ioctl(WiiIosNative* ios,CPUState* cpu,const u8* request) {
         ios->di_message=ios->message;ios->di_fd=read_be32(request+8);ios->di_waiting=true;ios->di_wait_kind=1;
         return 2; /* IPC ACK now, reply after actual shared-device completion */
     }
+    case GCN_DI_CMD_SEEK:
+    case GCN_DI_CMD_STOP_MOTOR:
+        /* No DMA payload. Use the same drive state, completion interrupt
+         * and deferred IPC reply as other optical commands. */
+        if(ios->di_waiting || ios->di->cmd_pending)return IOS_DEFERRED;
+        if(read_be32(packet)>>24!=command) {ios->result=32;return 1;}
+        di_registers(ios,cpu);
+        for(unsigned n=0;n<3;n++)
+            gcn_di_write(ios->di,cpu,GCN_DI_BASE+GCN_DI_CMDBUF0+4*n,read_be32(packet+4*n),4);
+        gcn_di_write(ios->di,cpu,GCN_DI_BASE+GCN_DI_CR,GCN_DI_CR_TSTART,4);
+        ios->di_immediate=false;ios->di_output=0;
+        ios->di_message=ios->message;ios->di_fd=read_be32(request+8);ios->di_waiting=true;ios->di_wait_kind=1;
+        return 2;
     case 0x79:
         if(ios->di_waiting || ios->di->cmd_pending)return IOS_DEFERRED;
         ios->di_message=ios->message;ios->di_fd=read_be32(request+8);ios->di_waiting=true;ios->di_wait_kind=2;
@@ -314,7 +327,8 @@ static int execute(WiiIosNative* ios,CPUState* cpu) {
        (ios->di_waiting || (ios->di && ios->di->cmd_pending))) {
         const u32 operation=read_be32(request+12);
         if(operation==0x12 || operation==0x70 || operation==0x71 || operation==0x79 ||
-           operation==0x8d || operation==0xa4 || operation==0xe0)return IOS_DEFERRED;
+           operation==0x8d || operation==0xa4 || operation==0xe0 ||
+           operation==GCN_DI_CMD_SEEK || operation==GCN_DI_CMD_STOP_MOTOR)return IOS_DEFERRED;
     }
     if(getenv("WIILLR_IOS_TRACE")) {
         fprintf(stderr,"IOS request command=%u fd=%u argument=%08x\n",ios->command,fd,read_be32(request+12));
