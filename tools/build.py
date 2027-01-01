@@ -12,7 +12,6 @@ from pathlib import Path, PureWindowsPath
 import platform
 import re
 import tempfile
-import urllib.request
 import shutil
 import subprocess
 import sys
@@ -21,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
 from recomp_build import build_command, configure_command
+from recomp_toolchain import fetch_pinned
 from product import load as load_product, pipeline_target
 from provider_provenance import resolve as resolve_providers, resolve_consumer, cmake_definitions, verify_cache
 TOOLS = ("wiillr-discover", "wiillr-starlet-discover", "wiillr-nand-setup", "dolrecomp", "wiillr-disc-image")
@@ -45,19 +45,14 @@ def launcher_cover(product: dict, build: Path) -> Path | None:
     if not url.startswith("https://") or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         raise ValueError("Launcher artwork requires an HTTPS URL and SHA-256 digest")
     target = build / "launcher-art" / (sha + ".png")
-    if target.is_file() and digest(target) == sha:
-        return target
-    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with urllib.request.urlopen(url) as response:
-            data = response.read(8 * 1024 * 1024 + 1)
+        fetch_pinned(url, sha, target, max_bytes=8 * 1024 * 1024)
     except OSError as error:
         print(f"Optional launcher cover unavailable ({error}). Using the local artwork gallery.", file=sys.stderr)
         return None
-    if (len(data) > 8 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n") or
-            hashlib.sha256(data).hexdigest() != sha):
-        raise ValueError("Launcher cover does not match the declared PNG")
-    target.write_bytes(data)
+    with target.open("rb") as stream:
+        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("Launcher cover does not match the declared PNG")
     return target
 
 
