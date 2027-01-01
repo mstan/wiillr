@@ -255,10 +255,8 @@ def main(argv=None):
             if args.platform != "windows":
                 exe.chmod(0o755)
             if args.platform == "macos":
-                import plistlib
-                from macos.package_app import bundle_info
-                plist = bundle_info(title, "org.retroportingtoolkit." + args.product, name, args.version)
-                (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist, sort_keys=True))
+                from macos.package_app import write_bundle_info
+                write_bundle_info(app, title, "org.retroportingtoolkit." + args.product, name, args.version)
         else:
             module_path = repo / "tools/developer_bundle.py"
             spec = importlib.util.spec_from_file_location("wiillr_developer_bundle", module_path)
