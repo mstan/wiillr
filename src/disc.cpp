@@ -66,6 +66,8 @@ struct WiiDisc {
     size_t game=0;
     uint64_t partition=0,user_size=0;
     uint32_t ios=0;
+    uint64_t title=0;
+    uint16_t group=0;
 };
 
 extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char* error,size_t capacity) {
@@ -98,6 +100,8 @@ extern "C" WiiDisc* wii_disc_open(const char* image,const char* common_key,char*
            std::memcmp(tmd.data()+0x18c,header.data()+0x1dc,8))
             fail("Wii partition TMD does not describe its ticket's title on an IOS");
         d->ios=be32(tmd.data()+0x188);
+        d->title=(uint64_t(be32(tmd.data()+0x18c))<<32)|be32(tmd.data()+0x190);
+        d->group=uint16_t(tmd[0x198])<<8|tmd[0x199];
         /* The first decrypted read applies the core's wrong-key H0 check. */
         std::array<uint8_t,0x440> boot{};
         disc.read_wii_partition(d->game,0,boot.data(),boot.size());
@@ -118,9 +122,15 @@ extern "C" bool wii_disc_read(WiiDisc* d,uint64_t offset,void* destination,size_
     }
 }
 extern "C" void wii_disc_close(WiiDisc* d){delete d;}
+extern "C" bool wii_disc_matches_identity(const WiiDisc* d,const char* id,uint8_t number,uint8_t revision) {
+    return d && id && d->disc->game_id()==id && d->disc->disc_number()==number &&
+           d->disc->disc_version()==revision;
+}
 extern "C" uint32_t wii_disc_ios(const WiiDisc* d){return d?d->ios:0;}
 extern "C" uint64_t wii_disc_partition(const WiiDisc* d){return d?d->partition:0;}
 extern "C" uint64_t wii_disc_size(const WiiDisc* d){return d?d->disc->size():0;}
+extern "C" uint64_t wii_disc_title(const WiiDisc* d){return d?d->title:0;}
+extern "C" uint16_t wii_disc_group(const WiiDisc* d){return d?d->group:0;}
 extern "C" bool wii_disc_boot_header(WiiDisc* d,void* output,size_t size){return size==0x440 && wii_disc_read(d,0,output,size);}
 extern "C" const char* wii_disc_container(const WiiDisc* d){return d?d->disc->container_name():"";}
 extern "C" uint64_t wii_disc_absent_bytes(const WiiDisc* d){return d?d->disc->absent_bytes():0;}

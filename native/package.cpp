@@ -428,8 +428,10 @@ extern "C" WiiPackage* wii_package_open(const char* base_text,const char* user_t
             need(parts.size()>30 && parts.starts_with("title/") && parts[14]=='/' && parts[23]=='/',"Invalid game title boot path");
             const auto title_text=parts.substr(6,8)+parts.substr(15,8);
             const auto parsed=std::from_chars(title_text.data(),title_text.data()+title_text.size(),package->game_title,16);
-            const unsigned kind=config.at("Import")=="disc"?0x10000:0x10001;
-            need(parsed.ec==std::errc{} && parsed.ptr==title_text.data()+16 && (package->game_title>>32)==kind,"Invalid game identity");
+            const auto kind=package->game_title>>32;
+            // A disc with an installable channel uses its partition title ID.
+            const bool valid_kind=config.at("Import")=="disc" ? (kind==0x10000 || kind==0x10004) : kind==0x10001;
+            need(parsed.ec==std::errc{} && parsed.ptr==title_text.data()+16 && valid_kind,"Invalid game identity");
             if(profile==user/"nand")fresh_profile(profile,package->game_title,uid);
             package->uid=std::to_string(profile_uid(profile,package->game_title));
         }

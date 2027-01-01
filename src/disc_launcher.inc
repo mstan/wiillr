@@ -257,10 +257,22 @@ WiiDisc* wii_launcher_read_disc(const char* path,uint8_t** data,size_t* size,cha
             snprintf(error,capacity,"Choose your Wii common key file in Settings.");
         return NULL;
     }
-    uint8_t boot[0x440],header[256];
-    if(!wii_disc_boot_header(disc,boot,sizeof boot) || memcmp(boot,WII_DISC_ID,6) ||
-       boot[6]!=WII_DISC_NUMBER || boot[7]!=WII_DISC_REVISION || wii_disc_ios(disc)!=WIILLR_GAME_PACKAGE_IOS)
+    uint8_t boot[0x440]={0},header[256];
+    const char* stage="logical disc";
+    /* The game partition may retain an earlier boot revision. The importer
+     * records the disc revision. Still verify the partition ID and DOL below. */
+    if(!wii_disc_matches_identity(disc,WII_DISC_ID,WII_DISC_NUMBER,WII_DISC_REVISION))goto invalid;
+    stage="partition header";
+    /* Channel-bearing discs can use the ticket title code inside the
+     * partition while retaining the outer disc's two-byte maker code. */
+    if(!wii_disc_boot_header(disc,boot,sizeof boot) ||
+       (memcmp(boot,WII_DISC_ID,4) &&
+        ((WII_DISC_TITLE>>32)!=0x10004 || disc_word(boot)!=(uint32_t)WII_DISC_TITLE)) ||
+       memcmp(boot+4,WII_DISC_ID+4,2) ||
+       wii_disc_title(disc)!=WII_DISC_TITLE || wii_disc_group(disc)!=WII_DISC_GID ||
+       wii_disc_ios(disc)!=WIILLR_GAME_PACKAGE_IOS)
         goto invalid;
+    stage="program bounds";
     const uint64_t offset=4ull*disc_word(boot+0x420);
     if(!wii_disc_read(disc,offset,header,sizeof header))goto invalid;
     uint64_t extent=0;
@@ -271,12 +283,17 @@ WiiDisc* wii_launcher_read_disc(const char* path,uint8_t** data,size_t* size,cha
         if(extent<(uint64_t)start+length)extent=(uint64_t)start+length;
     }
     if(!extent || extent>0x5800000)goto invalid;
+    stage="program digest";
     uint8_t* program=malloc((size_t)extent);
     if(!program || !wii_disc_read(disc,offset,program,(size_t)extent) ||
        !wii_launcher_verify(program,(size_t)extent)){free(program);goto invalid;}
     *data=program;*size=(size_t)extent;return disc;
 invalid:
-    snprintf(error,capacity,"Select the original %s disc, revision %u.",WII_DISC_ID,WII_DISC_REVISION);
+#if WIILLR_DEVELOPMENT
+    fprintf(stderr,"[disc] mismatch at %s (partition %.6s, group %04x, IOS %u)\n",
+            stage,(const char*)boot,(unsigned)wii_disc_group(disc),wii_disc_ios(disc));
+#endif
+    snprintf(error,capacity,"Select the original %s disc, revision %u. Check failed at %s.",WII_DISC_ID,WII_DISC_REVISION,stage);
     wii_disc_close(disc);return NULL;
 }
 static int read_program(void* ctx,const char* path,uint8_t** data,size_t* size,char* error,size_t capacity) {
@@ -286,14 +303,20 @@ static int read_program(void* ctx,const char* path,uint8_t** data,size_t* size,c
 }
 int wii_disc_commit_mods(rmod_context* context,const char* path,char* error,size_t capacity) {
     uint8_t* data;size_t size;
-    if(!read_program(NULL,path,&data,&size,error,capacity))return 0;
+    if(!read_program(NULL,path,&data,&size,error,capacity)) {
+        fprintf(stderr,"[disc] import failed: %s\n",error && capacity?error:"unknown");
+        return 0;
+    }
     const int result=rmod_commit_bytes(context,data,size);
     free(data);return result;
 }
 static void release_program(void* ctx,uint8_t* data){free(data);}
 static int prepare_source(const char* path,char* out,size_t out_size,char* error,size_t capacity) {
     uint8_t* data;size_t size;
-    if(!read_program(NULL,path,&data,&size,error,capacity))return 0;
+    if(!read_program(NULL,path,&data,&size,error,capacity)) {
+        fprintf(stderr,"[disc] import failed: %s\n",error && capacity?error:"unknown");
+        return 0;
+    }
     free(data);
     if(strlen(path)>=out_size || strlen(path)>=sizeof boot_image ||
        !recomp_atomic_file_store(rom_cache_path,path,strlen(path))) {
