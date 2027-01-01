@@ -150,9 +150,9 @@ def windows_gpu_environment(arch: str) -> tuple[dict[str, str], list[str]]:
 def run(argv: list[str], environment: dict[str, str] | None = None) -> None:
     if argv[0] == "cmake":
         selection = environment if environment is not None else os.environ
-        program = shutil.which(selection.get("CMAKE", "cmake"), path=selection.get("PATH"))
-        if program is None:
-            raise ValueError("CMake was not found; install CMake 3.25 or newer")
+        sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
+        from recomp_toolchain import host_cmake
+        program, _ = host_cmake(selection.get("CMAKE", "cmake"), minimum="3.25", env=selection)
         argv = [str(Path(program).resolve()), *argv[1:]]
     print("+ " + subprocess.list2cmdline(argv), flush=True)
     subprocess.run(argv, check=True, env=environment)
