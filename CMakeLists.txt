@@ -256,10 +256,9 @@ if(WIILLR_ORIGINAL_PROGRAMS)
       if(NOT _decoder_bin)
         set(_decoder_bin "${CMAKE_CURRENT_BINARY_DIR}")
       endif()
-      add_custom_target(wii_stage_compression
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_decoder_bin}"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-          "$<TARGET_FILE:recomp-compression::core>" "${_decoder_bin}" VERBATIM)
+      include("${CMAKE_CURRENT_SOURCE_DIR}/external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+      recomp_runtime_copy_command(_copy_decoder "${_decoder_bin}" "$<TARGET_FILE:recomp-compression::core>")
+      add_custom_target(wii_stage_compression ${_copy_decoder} VERBATIM)
       add_dependencies(wii_stage_compression recomp_compression_build)
       add_dependencies(wii_boot wii_stage_compression)
     endif()
