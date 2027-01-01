@@ -26,6 +26,10 @@ void wii_disc_close(WiiDisc*);
 /* Decrypted game-partition user data (0x7C00 bytes per cluster). */
 bool wii_disc_read(WiiDisc*,uint64_t offset,void* output,size_t size);
 uint32_t wii_disc_ios(const WiiDisc*);
+/* Current game partition's 0xd8-byte ES view, independent of installed NAND. */
+bool wii_disc_ticket_view(const WiiDisc*,uint8_t* out);
+/* Borrowed original partition metadata. Valid until the disc is closed. */
+const uint8_t* wii_disc_tmd(const WiiDisc*,uint32_t* size);
 uint64_t wii_disc_partition(const WiiDisc*);
 /* Logical disc size: the original disc, whatever the container. */
 uint64_t wii_disc_size(const WiiDisc*);

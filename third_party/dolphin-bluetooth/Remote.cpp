@@ -4,6 +4,18 @@
 #include <cmath>
 #include <cstdlib>
 namespace WiimoteCommon {
+#if WIILLR_MOTION_PLUS
+// Bound setup diagnostics to control transfers. No report payloads.
+static void TraceSetup(u8 report,u8 slave,u16 address,u16 count,u8 result) {
+  static const bool enabled=std::getenv("WIILLR_REMOTE_SETUP_TRACE")!=nullptr;
+  static thread_local unsigned remaining=160;
+  if(enabled && remaining) {
+    --remaining;
+    std::fprintf(stderr,"[remote-setup] report=%02x device=%02x at=%04x size=%u result=%u\n",
+        unsigned(report),unsigned(slave),unsigned(address),unsigned(count),unsigned(result));
+  }
+}
+#endif
 NativeRemote::NativeRemote() {
   const u16 lx=0x7f,ly=0x5d,hx=0x380,hy=0x2a2;
   std::array<u8,11> calibration{u8(lx),u8(ly),u8(((ly&0x300)>>2)|((lx&0x300)>>4)|((ly&0x300)>>6)|(hx>>8)),
@@ -20,6 +32,9 @@ void NativeRemote::EventLinked() {
   read_size=0;last_buttons=0;camera.fill(0);speaker_registers.fill(0);
   sound={};
   extension_attached=false;ResetNunchuk();
+#if WIILLR_MOTION_PLUS
+  ResetMotion();
+#endif
 }
 void NativeRemote::ResetNunchuk() {
   // Physical Nunchuk identity/calibration, following Dolphin's Nunchuk.cpp.
@@ -30,9 +45,65 @@ void NativeRemote::ResetNunchuk() {
   u8 sum=0x55;for(auto byte:calibration)sum+=byte;
   extension[0x2e]=sum;extension[0x2f]=u8(sum+0x55);
 }
+#if WIILLR_MOTION_PLUS
+// Report layout, calibration units and Nunchuk bit placement adapted from
+// Dolphin WiimoteEmu/MotionPlus.cpp (GPL-2.0-or-later).
+void NativeRemote::ResetMotion() {
+  motion.fill(0);passthrough_next=false;attachment_delay=0;
+  motion[0xfc]=0xa6;motion[0xfd]=0x20;motion[0xff]=5;
+  const u8 calibration[]={0x80,0,0x80,0,0x80,0,0x3c,0,0xc4,0,0x3c,0};
+  u32 crc=0xffffffffu;
+  for(unsigned base: {0x20u,0x30u}) {
+    std::copy_n(calibration,sizeof(calibration),motion.data()+base);
+    motion[base+12]=base==0x20?200:45;
+    motion[base+13]=base==0x20?0x0b:0xe9;
+    for(unsigned i=0;i<14;++i) {
+      crc^=motion[base+i];
+      for(int bit=0;bit<8;++bit)crc=(crc>>1)^((crc&1)?0xedb88320u:0);
+    }
+  }
+  crc=~crc;
+  motion[0x2e]=u8(crc>>24);motion[0x2f]=u8(crc>>16);
+  motion[0x3e]=u8(crc>>8);motion[0x3f]=u8(crc);
+  std::copy_n(extension.data()+0x20,16,motion.data()+0x40);
+}
+void NativeRemote::MotionSample() {
+  const auto& nc=input.nunchuk;
+  const bool pass=nc.attached && motion[0xfe]==5;
+  if(pass && passthrough_next) {
+    motion[0]=nc.stick_x;motion[1]=nc.stick_y;
+    motion[2]=u8(nc.accel[0]>>2);motion[3]=u8(nc.accel[1]>>2);
+    motion[4]=u8((nc.accel[2]>>2)|1);
+    motion[5]=u8(((~nc.buttons&3)<<2)|((nc.accel[0]&2)<<3)|
+                 ((nc.accel[1]&2)<<4)|((nc.accel[2]&6)<<5));
+    passthrough_next=false;
+    return;
+  }
+  bool slow[3];
+  for(int i=0;i<3;++i) {
+    const int rate=input.angular[2-i];
+    slow[i]=std::abs(rate)<508;
+    int raw=8192+int(std::lround(rate*4352.0/(slow[i]?270:1200)));
+    raw=std::clamp(raw,0,16383);
+    motion[i]=u8(raw);motion[i+3]=u8((raw>>6)&0xfc);
+  }
+  motion[3]|=u8((slow[0]<<1)|slow[2]);
+  motion[4]|=u8((slow[1]<<1)|nc.attached);
+  motion[5]|=2;
+  passthrough_next=pass;
+}
+#endif
 void NativeRemote::Status() {
+  bool attached=input.nunchuk.attached;
+#if WIILLR_MOTION_PLUS
+  attached=!attachment_delay && (attached || motion[0xfc]==0xa4);
+  if(!extension_attached && motion[0xfc]==0xa4)attached=false;
+#endif
+#if WIILLR_MOTION_PLUS
+  TraceSetup(0x20,motion[0xfc]>>1,mode,attachment_delay,attached);
+#endif
   const u8 reply[]={0x20,u8(state.buttons.hex),u8(state.buttons.hex>>8),
-    u8((leds<<4)|(input.nunchuk.attached?2:0)|(speaker?4:0)|(ir?8:0)),0,0,0x69};
+    u8((leds<<4)|(attached?2:0)|(speaker?4:0)|(ir?8:0)),0,0,0x69};
   Emit(reply,sizeof reply);
 }
 u8 NativeRemote::ReadNunchuk(u16 address,u8* data,u16 size) {
@@ -68,6 +139,14 @@ u8 NativeRemote::Read(u8 space,u8 slave,u16 address,u8* data,u16 size) {
   if(slave==0x50)return 8;
   if(slave==0x58 && ir){for(u16 n=0;n<size;n++)data[n]=camera[u8(address+n)];return 0;}
   if(slave==0x51){for(u16 n=0;n<size;n++)data[n]=speaker_registers[u8(address+n)];return 0;}
+#if WIILLR_MOTION_PLUS
+  if(slave==(motion[0xfc]>>1)) {
+    if(attachment_delay)return 7;
+    if(u32(address)+size>motion.size())return 8;
+    std::copy_n(motion.data()+address,size,data);
+    return 0;
+  }
+#endif
   if(slave==0x52 && input.nunchuk.attached)return ReadNunchuk(address,data,size);
   return 7; // actual I2C NACK: no extension/MotionPlus device attached
 }
@@ -78,6 +157,26 @@ u8 NativeRemote::Write(u8 space,u8 slave,u16 address,const u8* data,u16 size) {
   if(slave==0x58 && ir){for(u16 n=0;n<size;n++)camera[u8(address+n)]=data[n];return 0;}
   if(slave==0x51 && u8(address)!=0){for(u16 n=0;n<size;n++)speaker_registers[u8(address+n)]=data[n];return 0;}
   if(slave==0x51){SpeakerData(data,size);return 0;}
+#if WIILLR_MOTION_PLUS
+  if(slave==(motion[0xfc]>>1)) {
+    if(attachment_delay)return 7;
+    if(u32(address)+size>motion.size())return 8;
+    if(address==0xfe && size==1 && (data[0]==4 || data[0]==5)) {
+      motion[0xfe]=data[0];motion[0xfc]=0xa4;
+      passthrough_next=false;
+      attachment_delay=3;
+    } else if(slave==0x52 && address==0xf0 && size && data[0]==0x55) {
+      ResetMotion();attachment_delay=3;
+    } else if(slave==0x52 && address==0xfb && size==1 && data[0]==0) {
+      // The SDK finishes extension setup here after the attach event.
+      // Acknowledge the control write without changing the accessory ID.
+      return 0;
+    } else if(address<0xfa && u32(address)+size<=0xfa) {
+      std::copy_n(data,size,motion.data()+address);
+    } else return 7;
+    return 0;
+  }
+#endif
   if(slave==0x52 && input.nunchuk.attached) {
     if(u32(address)+size>extension.size())return 8;
     std::copy_n(data,size,extension.data()+address);
@@ -149,6 +248,9 @@ bool NativeRemote::ReadReply() {
   const u16 count=std::min<u16>(16,read_size);
   // EEPROM validates the entire outstanding range, as observed on real remotes.
   u8 error=(!read_space && u32(read_address)+read_size>eeprom.size())?8:Read(read_space,read_slave,read_address,reply.data()+6,count);
+#if WIILLR_MOTION_PLUS
+  if(read_space)TraceSetup(0x17,read_slave,read_address,count,error);
+#endif
   if(error){reply[3]=0xf0|error;read_size=0;}
   else{reply[3]=u8((count-1)<<4);read_address+=count;read_size-=count;}
   Emit(reply.data(),u32(reply.size()));return true;
@@ -174,7 +276,14 @@ void NativeRemote::InterruptDataOutput(const u8* bytes,u32 size) {
   }
   case 0x16:
     if(size<6 || !bytes[5] || bytes[5]>16 || size<u32(6+bytes[5]))throw std::runtime_error("Malformed Wiimote memory write");
-    Ack(report,Write((flags>>2)&3,bytes[2]>>1,u16(bytes[3]<<8|bytes[4]),bytes+6,bytes[5]));return;
+    {
+      const u16 address=u16(bytes[3]<<8|bytes[4]);
+      const u8 result=Write((flags>>2)&3,bytes[2]>>1,address,bytes+6,bytes[5]);
+#if WIILLR_MOTION_PLUS
+      if(flags&12)TraceSetup(report,bytes[2]>>1,address,bytes[5],result);
+#endif
+      Ack(report,result);return;
+    }
   case 0x17:
     if(size<7)throw std::runtime_error("Truncated Wiimote memory read");
     if(read_size){Ack(report,4);return;}
@@ -212,8 +321,13 @@ static std::array<IrPoint,2> SensorBar(int x,int y,u8 pose) {
 void NativeRemote::Update(const WiimoteEmu::DesiredWiimoteState& desired) {
   state=desired;
   if(ReadReply())return;
-  if(extension_attached!=input.nunchuk.attached) {
-    extension_attached=input.nunchuk.attached;Status();return;
+  bool attached=input.nunchuk.attached;
+#if WIILLR_MOTION_PLUS
+  if(attachment_delay){--attachment_delay;attached=false;}
+  else if(motion[0xfc]==0xa4)attached=true;
+#endif
+  if(extension_attached!=attached) {
+    extension_attached=attached;Status();return;
   }
   if(!continuous && !first_report && last_buttons==state.buttons.hex && mode==0x30)return;
   first_report=false;last_buttons=state.buttons.hex;
@@ -248,7 +362,13 @@ void NativeRemote::Update(const WiimoteEmu::DesiredWiimoteState& desired) {
   if(mode==0x32 || mode>=0x34) {
     const u32 bytes=mode==0x32?8:22-count;
     std::fill_n(reply.data()+count,bytes,0xff);
-    if(input.nunchuk.attached && ReadNunchuk(0,reply.data()+count,u16(bytes)))
+#if WIILLR_MOTION_PLUS
+    if(attached && motion[0xfc]==0xa4) {
+      MotionSample();
+      std::copy_n(motion.data(),bytes,reply.data()+count);
+    } else
+#endif
+    if(attached && ReadNunchuk(0,reply.data()+count,u16(bytes)))
       throw std::runtime_error("Nunchuk report read failed");
     count+=bytes;
   }

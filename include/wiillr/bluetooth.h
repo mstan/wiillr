@@ -18,6 +18,8 @@ typedef struct {
     u16 buttons,accel[3];u16 pointer_x,pointer_y;
     bool pointing,present,pairing;u8 ir_pose;
     WiiNunchukInput nunchuk;
+    /* Signed angular velocities in degrees per second, pitch, roll, yaw. */
+    int16_t angular[3];
 } WiiBluetoothInput;
 static inline WiiNunchukInput wii_nunchuk_neutral(void) {
     const WiiNunchukInput value={true,128,128,0,{512,512,716}};return value;

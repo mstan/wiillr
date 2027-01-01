@@ -72,6 +72,7 @@ int32_t wii_fs_wc24_generate_id(WiiFs*,uint64_t* id,uint32_t* stage);
 /* Metadata view only; does not authenticate or import a ticket. */
 int32_t wii_es_ticket_view(WiiFs*,const uint8_t* ticket,uint32_t size,uint8_t* view);
 int32_t wii_es_ticket_views(WiiFs*,uint64_t title,uint8_t* views,uint32_t capacity,uint32_t* count);
+bool wii_es_native_ios_view(WiiFs*,uint64_t title,const uint8_t* view);
 int32_t wii_es_tmd_view(WiiFs*,uint64_t title,uint8_t* view,uint32_t capacity,uint32_t* size);
 int32_t wii_es_stored_contents(WiiFs*,uint64_t title,uint8_t* ids,uint32_t capacity,uint32_t* count);
 /* False rejects restricted tickets until real usage accounting is available. */

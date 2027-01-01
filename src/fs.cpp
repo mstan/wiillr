@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "wiillr/fs.h"
+#include "ticket_view.hpp"
 #include "wiillr/native_ios.h"
 #include "wiillr/sha1.hpp"
 #include "FS.h"
@@ -446,13 +447,16 @@ extern "C" int32_t wii_es_ticket_view(WiiFs* s,const uint8_t* ticket,uint32_t si
       if((uint64_t(be32(installed.data()+0x1dc))<<32|be32(installed.data()+0x1e0))!=title)return -1017;
       ticket=installed.data();size=uint32_t(installed.size());
     }
-    if(!ticket || !view || size!=0x2a4 || be32(ticket)!=0x10001 || ticket[0x1bc]!=0)return -1017;
-    /* RSA2048 v0 view: four-byte version/padding, then the unchanged ticket
-     * fields starting at ticket_id. Encrypted title-key bytes are excluded.
-     * This query does not establish a valid signature or usable key selector. */
-    std::memset(view,0,4);view[0]=ticket[0x1bc];
-    std::memmove(view+4,ticket+0x1d0,0xd4);return 0;
+    return wii_ticket_view_v0(ticket,size,view)?0:-1017;
   }catch(const std::exception&){return -117;}
+}
+extern "C" bool wii_es_native_ios_view(WiiFs* s,uint64_t title,const uint8_t* view) {
+  try {
+    if(!s || !view || !native_presence(s,title))return false;
+    uint8_t expected[0xd8];uint32_t count=0;
+    return !wii_es_ticket_views(s,title,expected,1,&count) && count==1 &&
+           !std::memcmp(view,expected,sizeof expected);
+  }catch(const std::exception&){return false;}
 }
 extern "C" int32_t wii_es_ticket_views(WiiFs* s,uint64_t title,uint8_t* output,uint32_t capacity,uint32_t* count) {
   try {

@@ -41,6 +41,9 @@ struct WiiBtState {
       fields(input);
       if(load){input.present=true;d.SetInput(i,input);}
       auto& s=*src;
+#if WIILLR_MOTION_PLUS
+      fields(s.motion,s.passthrough_next,s.attachment_delay);
+#endif
       fields(s.state,s.eeprom,s.camera,s.speaker_registers,s.sound,s.extension,
              s.extension_attached,s.read_address,s.read_size,s.last_buttons,s.read_space,
              s.read_slave,s.mode,s.leds,s.continuous,s.first_report,s.ir,s.ir_clock,s.speaker,s.mute,s.rumble);

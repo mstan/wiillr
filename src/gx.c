@@ -39,7 +39,14 @@ bool wii_gx_output_totals(WiiGx* g,u64* frame,u64* staging,u64* layers) {
 #else
 static void product_gx_bind(WiiGx* g){(void)g;}
 static const char* product_gx_caption(const WiiGx* g){(void)g;return "Wii";}
-static bool product_gx_sideways(const WiiGx* g){(void)g;return false;}
+static bool product_gx_sideways(const WiiGx* g){
+    (void)g;
+#ifdef WIILLR_DISC_SIDEWAYS_REMOTE
+    return true;
+#else
+    return false;
+#endif
+}
 static bool product_gx_widescreen(const WiiGx* g){(void)g;return false;}
 static bool product_gx_typing(const WiiGx* g){(void)g;return false;}
 static bool product_gx_start(WiiGx* g){(void)g;return true;}
@@ -293,6 +300,7 @@ static bool poll_players(WiiGx* g,GcWiiNativePoll* status,bool native_keyboard) 
             if(!*sent || next.buttons!=prior->buttons || next.pointer_x!=prior->pointer_x ||
                next.pointer_y!=prior->pointer_y || next.pointing!=prior->pointing ||
                next.ir_pose!=prior->ir_pose || memcmp(next.accel,prior->accel,sizeof next.accel) ||
+               memcmp(next.angular,prior->angular,sizeof next.angular) ||
                next.present!=prior->present || next.pairing!=prior->pairing || !wii_nunchuk_equal(&next.nunchuk,&prior->nunchuk)) {
                 if(!wii_bluetooth_set_input_indexed(g->machine->ios.bluetooth,index,&next))return false;
             }

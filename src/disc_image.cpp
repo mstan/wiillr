@@ -199,6 +199,14 @@ int inspect(const char* image,const char* key,const char* extract,const std::vec
         if(lower.size()>=4 && !lower.compare(lower.size()-4,4,".dol"))executables.push_back(f);
     }
     if(extract && !fs::create_directory(fs::path(extract)))fail("The extraction directory must be new");
+    if(extract) {
+        // Preserve the two SDK loader stages as one original input.
+        const auto path=fs::path(extract)/"apploader.img";
+        FILE* file=std::fopen(path.string().c_str(),"wb");
+        if(!file)fail("Cannot create private loader input");
+        const auto written=std::fwrite(loader.data(),1,loader.size(),file);
+        if(std::fclose(file) || written!=loader.size())fail("Cannot write private loader input");
+    }
     // The developer recipe names exact FST paths. Never use a disc path as
     // an output filename for these inputs.
     for(size_t i=0;i<modules.size();++i) {

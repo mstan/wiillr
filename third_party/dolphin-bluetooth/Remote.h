@@ -28,6 +28,13 @@ private:
   void Status();
   void ResetNunchuk();
   u8 ReadNunchuk(u16 address,u8* data,u16 size);
+#if WIILLR_MOTION_PLUS
+  std::array<u8,256> motion{};
+  bool passthrough_next=false;
+  u8 attachment_delay=0;
+  void ResetMotion();
+  void MotionSample();
+#endif
   WiiBluetoothInput input{0,{512,512,616},512,384,false,false};
   WiimoteEmu::DesiredWiimoteState state;
   std::array<u8,0x1700> eeprom{};

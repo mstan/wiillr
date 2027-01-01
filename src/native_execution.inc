@@ -99,11 +99,39 @@ typedef struct {
     u32* function_enter_pages;
     size_t function_invalid_entries;
     u8 function_vectors;
+#if defined(WIILLR_SECONDARY_DOL)
+    unsigned program;
+#endif
     u64 function_fp_deliveries,native_dispatches;
     u64 interrupts,interrupt_retries,misses[5],retired,issued,withdrawals,elapsed;
 #include "gc_wii/execution/owner.inc"
 } GcnNativeMachine;
 static GcnNativeMachine runtime;
+#if defined(WIILLR_SECONDARY_DOL)
+extern const DrNativeEntry secondary_dr_native_dol_entries[];
+extern const size_t secondary_dr_native_dol_count;
+extern const u32 secondary_dr_native_thread_load_rfi;
+extern const DrNativeCodeSection secondary_dr_native_dol_code[];
+extern const size_t secondary_dr_native_dol_code_count;
+typedef struct {
+    const DrNativeEntry* entries;
+    const size_t* count;
+    const DrNativeCodeSection* code;
+    const size_t* sections;
+    const u32* rfi;
+} WiiProgram;
+static const WiiProgram programs[]={
+    {dr_native_dol_entries,&dr_native_dol_count,dr_native_dol_code,
+     &dr_native_dol_code_count,&dr_native_thread_load_rfi},
+    {secondary_dr_native_dol_entries,&secondary_dr_native_dol_count,secondary_dr_native_dol_code,
+     &secondary_dr_native_dol_code_count,&secondary_dr_native_thread_load_rfi}
+};
+#define dr_native_dol_entries (programs[runtime.program].entries)
+#define dr_native_dol_count (*programs[runtime.program].count)
+#define dr_native_dol_code (programs[runtime.program].code)
+#define dr_native_dol_code_count (*programs[runtime.program].sections)
+#define dr_native_thread_load_rfi (*programs[runtime.program].rfi)
+#endif
 
 static u64 gcn_frame_now(void){return (u64)clock();}
 static _Noreturn void function_fallback(DrNativeCpu*,u32,u32,DrNativeMiss);
@@ -193,11 +221,52 @@ static void function_service(DrNativeCpu*,u32);
 static const GcnTaskPoll task_poll={WIILLR_TASK_POLL_DATA};
 #endif
 
+#if defined(WIILLR_SECONDARY_DOL)
+/* A chain load replaces the address space. Never identify the executable
+ * by its entry PC alone. The SDK and startup addresses can be identical. */
+static void function_select_program(GcnNativeMachine* m) {
+    const WiiProgram* next=&programs[m->program^1u];
+    if(!*next->sections)return;
+    for(size_t i=0;i<*next->sections;++i) {
+        const DrNativeCodeSection* s=next->code+i;
+        if(!s->size || s->address<GC_RAM_BASE ||
+           (u64)s->address+s->size>GC_RAM_BASE+m->cpu->ram_size ||
+           !function_code_matches(m,s->address-GC_RAM_BASE,s->size,s->digest))return;
+    }
+    for(size_t i=0;i<*next->count;++i) {
+        const DrNativeEntry* e=next->entries+i;
+        if(!e->size || (e->address&3u) || e->address<GC_RAM_BASE ||
+           (u64)e->address+e->size>GC_RAM_BASE+m->cpu->ram_size)return;
+    }
+#if defined(WIILLR_RSO_CATALOG)
+    for(size_t i=0;i<RSO_COUNT;++i) {
+        if(m->rso[i].base)rso_withdraw(m,i,false);
+        m->rso[i].repair=0;
+        *dr_native_rel_codes[i]->bias=0;
+    }
+#endif
+    memset(m->function_entries,0,m->cpu->ram_size/4u*sizeof(*m->function_entries));
+    memset(m->function_points,0,m->cpu->ram_size/128u*sizeof(u32));
+    m->function_vectors=0;
+    m->program^=1u;
+    for(size_t i=0;i<dr_native_dol_code_count;++i)
+        gcn_native_code_watch(dr_native_dol_code[i].address,dr_native_dol_code[i].size);
+    for(size_t i=0;i<dr_native_dol_count;++i)
+        function_points_mark(m,dr_native_dol_entries[i].continuations,0,true);
+#if WIILLR_DEVELOPMENT
+    fprintf(stderr,"native program %u selected\n",m->program);
+#endif
+}
+#endif
+
 static void function_refresh_entries(GcnNativeMachine* m) {
     if(!m->function_code_dirty)return;
     m->function_code_dirty=false;
     const u32 pages=m->function_cpu.enter_page_count;
     memset(m->function_enter_pages,0,((pages+31u)>>5)*sizeof(u32));
+#if defined(WIILLR_SECONDARY_DOL)
+    function_select_program(m);
+#endif
     function_refresh_dol(m);
     /* A direct call can bypass the linked table. Mark those entry
      * pages too, including a body that crosses a transformed page. */
@@ -308,7 +377,7 @@ static void function_dirty(GcnNativeMachine* m) {
 #if defined(WIILLR_RSO_CATALOG)
 static void function_module_write(u32 offset,u32 size) {
     GcnNativeMachine* m=&runtime;
-    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,true))
+    if(m->function_entries && size && offset<GC_MAIN_RAM_SIZE && rso_written(m,offset,size,RSO_WRITE))
         function_dirty(m);
 }
 #endif
@@ -320,7 +389,7 @@ static void function_invalidate(u32 address,u32 size) {
     if(offset<0xd00u)m->function_vectors=0;
     if(offset>=GC_MAIN_RAM_SIZE)return;
 #if defined(WIILLR_RSO_CATALOG)
-    function_module_write(offset,size);
+    if(rso_written(m,offset,size,RSO_INVALIDATE))function_dirty(m);
 #endif
     if(m->function_code_dirty)return;
     for(size_t i=0;i<dr_native_dol_code_count;++i) {
@@ -519,7 +588,7 @@ static bool function_admit(DrNativeCpu* native,u32 ea,unsigned bytes,bool writin
             if((gcn_native_store_pages[offset>>12] |
                 gcn_native_store_pages[(offset+bytes-1u)>>12])&GCN_NATIVE_STORE_OBSERVED) {
 #if defined(WIILLR_RSO_CATALOG)
-                if(rso_written(m,offset,bytes,false))return false;
+                if(rso_written(m,offset,bytes,RSO_PROBE))return false;
 #endif
                 for(size_t i=0;i<dr_native_dol_code_count;++i) {
                     const DrNativeCodeSection* section=dr_native_dol_code+i;
@@ -647,16 +716,54 @@ static void function_gather(DrNativeCpu* native,u32 ea,unsigned width,u32 value)
     function_rearm(native,spent);
 }
 
+/* As in gcnllr, a synchronous transfer between ordinary RAM and the
+ * locked cache does not unwind its caller. Resolve the whole range before
+ * touching either bank. Device accesses and code writes stay checked. */
+static bool function_locked_dma(DrNativeCpu* native,u32 lower) {
+    GcnNativeMachine* m=native->host;
+    CPUState* cpu=m->cpu;
+    const u32 upper=cpu->spr[922],address=upper&~31u;
+    const u32 lines=((upper&31u)<<2)|((lower>>2)&3u);
+    const u32 bytes=(lines?lines:128u)*32u;
+    const bool load=(lower&16u)!=0;
+    u32 available=0;
+    u8* ram=gcn_mem_resolve(cpu,address,&available);
+    if(!ram || bytes>available || address>=GCN_L1_CACHE_BASE ||
+       !native->locked_cache || native->locked_cache_size!=GCN_L1_CACHE_SIZE ||
+       !function_admit(native,address,bytes,!load))return false;
+    const u32 offset=lower&((GCN_L1_CACHE_SIZE-1u)&~31u);
+    const u32 left=GCN_L1_CACHE_SIZE-offset;
+    const u32 first=bytes<left?bytes:left;
+    u8* cache=native->locked_cache;
+    cpu->spr[923]=lower&~2u;
+    if(load) {
+        gcn_reservation_written(cpu,GCN_L1_CACHE_BASE+offset,first);
+        memcpy(cache+offset,ram,first);
+        if(bytes>first) {
+            gcn_reservation_written(cpu,GCN_L1_CACHE_BASE,bytes-first);
+            memcpy(cache,ram+first,bytes-first);
+        }
+    } else {
+        gcn_reservation_written(cpu,address,bytes);
+        gcn_native_code_note_store(address,bytes);
+        memcpy(ram,cache+offset,first);
+        if(bytes>first)memcpy(ram+first,cache,bytes-first);
+    }
+    return true;
+}
+
 static u32 function_system(DrNativeCpu* native,u32 pc,DrNativeSystemOp op,u32 selector,u32 value) {
     GcnNativeMachine* m=native->host;
     CPUState* cpu=m->cpu;
     const bool clock_access=op==DR_NATIVE_TB_READ ||
         ((op==DR_NATIVE_SPR_READ || op==DR_NATIVE_SPR_WRITE) &&
          (selector==22 || selector==268 || selector==269 || selector==284 || selector==285));
-    /* Locked-cache DMA can fault while touching external addresses. Let
-     * the checked owner execute that whole instruction before any effect. */
-    if(op==DR_NATIVE_SPR_WRITE && selector==923u && (value&2u))
-        function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
+    if(op==DR_NATIVE_SPR_WRITE && selector==923u && (value&2u)) {
+        if(!function_locked_dma(native,value))
+            function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
+        if(m->function_code_dirty)function_fallback(native,pc,pc+4u,DR_NATIVE_MISS_CODE);
+        return 0;
+    }
     if((op==DR_NATIVE_DC_ZERO || op==DR_NATIVE_LC_ZERO) &&
        (!gcn_mem_resolve(cpu,value&~31u,NULL) || !function_admit(native,value&~31u,32u,true)))
         function_fallback(native,pc,pc,DR_NATIVE_MISS_INSTRUCTION);
@@ -788,20 +895,19 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
     const GcnNativeInterruptFrame* interrupt=m->function_interrupt;
     const u32 site=native->checked_pc;
     u32 pc=site;
-#if defined(WIILLR_RSO_CATALOG)
-    const DrNativeFunction start_module=rso_start(m,pc);
-    if(start_module) {
+    if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+    u32 start=0;
+    DrNativeFunction run=function_native_at(m,pc,&start);
+    /* Discovery can bind a prolog during lookup. Dispatch the new entry
+     * directly. A continuation still needs the caller and unwind checks. */
+    if(run && !start) {
         ++m->native_dispatches;
-        start_module(native,memory);
+        run(native,memory);
         return;
     }
-#endif
     ++m->checked_targets;
     ++native->depth;
     for(;;) {
-        if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
-        u32 start=0;
-        const DrNativeFunction run=function_native_at(m,pc,&start);
         if(run) {
             native->continue_pc=start;
             ++m->native_dispatches;
@@ -834,6 +940,8 @@ static void function_checked_target(DrNativeCpu* native,u8* memory) {
         if(link && caller_sp>entry_sp && sp==caller_sp &&
            function_ram(m,caller_sp-GC_RAM_BASE,4) && pc==(native->lr&~3u))
             function_restart(native,site,pc);
+        if(m->function_code_dirty)function_fallback(native,pc,pc,DR_NATIVE_MISS_CODE);
+        run=function_native_at(m,pc,&start);
     }
     --native->depth;
 }
