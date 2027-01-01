@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Engine entry for title data, build and packaging."""
-import argparse,json,sys
+import argparse,sys
 from pathlib import Path
 
 def main(argv=None):
@@ -14,7 +14,8 @@ def main(argv=None):
         import maintainer_tools
         from title_template import create
         print(create(args.title,options.output,'wii'));return 0
-    product=json.loads(args.title.read_text(encoding='utf-8'))
+    from product import read_product
+    product=read_product(args.title)
     common=['--product',product['engine_product'],'--product-file',str(args.title.resolve())]
     if args.command=='build':
         from build import main as build
