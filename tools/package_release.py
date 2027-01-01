@@ -17,23 +17,21 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
-import time
-import zipfile
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
 from product import load as load_product, pipeline_target
 import maintainer_tools
 import release_policy
 from artifact_closure import (WINDOWS_SYSTEM, ELF_SYSTEM, ReleaseError, require,
-    sha, stream_sha, run, tool, regular, copy_file, copy_tree, lookup, PE,
+    sha, stream_sha, regular, copy_file, copy_tree, lookup, PE,
     system_dll, windows_closure, elf_info, linux_closure, macho_closure)
 import collect_licenses
 
@@ -141,18 +139,9 @@ def archive(stage: Path, output: Path, platform: str, *, path_policy=None) -> di
                 with tf.extractfile(info) as f:
                     require(stream_sha(f) == e["sha256"], f"Tar content differs: {name}")
     else:
-        with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for name in expected:
-                p = stage / name; info = zipfile.ZipInfo(prefix + name, time.gmtime(epoch)[:6])
-                info.create_system = 3; info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = (stat.S_IFREG | (0o755 if p.stat().st_mode & stat.S_IXUSR else 0o644)) << 16
-                with p.open("rb") as source, z.open(info, "w", force_zip64=True) as dest:
-                    shutil.copyfileobj(source, dest, 1024 * 1024)
-        with zipfile.ZipFile(partial) as z:
-            require(len(z.namelist()) == len(expected) and set(z.namelist()) == {prefix + n for n in expected}, "ZIP member set differs")
-            for name, e in expected.items():
-                with z.open(prefix + name) as f:
-                    require(stream_sha(f) == e["sha256"], f"ZIP content differs: {name}")
+        from recomp_archive import write_zip
+        hashes = {name: entry["sha256"] for name, entry in expected.items()}
+        write_zip(stage, partial, prefix=stage.name, hashes=hashes, level=6, epoch=epoch)
     require(members(stage,path_policy=path_policy) == expected, "Staging files changed during packaging")
     os.replace(partial, output)
     return {"archive": output.name, "sha256": sha(output), "bytes": output.stat().st_size, "files": expected}
@@ -311,8 +300,8 @@ def main(argv=None):
             library.mkdir(parents=True, exist_ok=True)
             closure = macho_closure(seeds, library, dirs, args.arch)
             if game:
-                run([tool("codesign"), "--force", "--deep", "--sign", "-", str(app)])
-                run([tool("codesign"), "--verify", "--deep", "--strict", str(app)])
+                from macos.package_app import sign_app
+                sign_app(app)
         notices = collect_licenses.collect(stage=stage,engine=engine,title=repo,products=products,
             project_files=project_payloads,provenance=provenance,build_dir=build,program_roles=program_roles)
         (stage/'PACKAGE-RECEIPT.json').write_text(json.dumps(provenance,indent=2)+'\n',encoding='utf-8')
@@ -328,6 +317,6 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (ReleaseError, OSError, ValueError, KeyError) as error:
+    except (ReleaseError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"package_release: {error}", file=sys.stderr)
         raise SystemExit(1)
