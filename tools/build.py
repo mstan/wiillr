@@ -19,6 +19,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
+from recomp_build import build_command, configure_command
 from product import load as load_product, pipeline_target
 from provider_provenance import resolve as resolve_providers, resolve_consumer, cmake_definitions, verify_cache
 TOOLS = ("wiillr-discover", "wiillr-starlet-discover", "wiillr-nand-setup", "dolrecomp", "wiillr-disc-image")
@@ -150,7 +152,6 @@ def windows_gpu_environment(arch: str) -> tuple[dict[str, str], list[str]]:
 def run(argv: list[str], environment: dict[str, str] | None = None) -> None:
     if argv[0] == "cmake":
         selection = environment if environment is not None else os.environ
-        sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
         from recomp_toolchain import host_cmake
         program, _ = host_cmake(selection.get("CMAKE", "cmake"), minimum="3.25", env=selection)
         argv = [str(Path(program).resolve()), *argv[1:]]
@@ -409,12 +410,12 @@ def main(argv: list[str] | None = None) -> int:
                            if os.name == "nt" else [])
             graphics_common = [value for value in common
                                if os.name != "nt" or not value.startswith("-DCMAKE_PREFIX_PATH=")]
-            run(["cmake", "-S", str(ROOT / "cmake/gpu"), "-B", str(graphics), *graphics_common, *gpu_compiler,
+            run(configure_command("cmake", ROOT / "cmake/gpu", graphics, [*graphics_common, *gpu_compiler,
                  *windows_sdk, "-DWIILLR_CORE_SOURCE_DIR=" + core.as_posix(),
                  "-DWIILLR_INPUT_SOURCE_DIR=" + Path(providers["recomp-input-core"]["path"]).as_posix(),
                  "-DWIILLR_PRESENTATION_SOURCE_DIR=" + Path(providers["recomp-presentation-core"]["path"]).as_posix(),
                  "-DGXRUNTIME_DIR=" + (graphics_source / "GXRuntime").as_posix(),
-                 "-DWIILLR_RELEASE_BIN_DIR=" + binary.as_posix()], environment=gpu_environment)
+                 "-DWIILLR_RELEASE_BIN_DIR=" + binary.as_posix()], generator=None, env=gpu_environment), environment=gpu_environment)
 
         if os.name == "nt":
             # Resolve one shared SDL3 package for the CPU and GPU.
@@ -444,15 +445,15 @@ def main(argv: list[str] | None = None) -> int:
         if cover:
             product["cover"] = str(cover)
         product_definition.append("-DWIILLR_COVER_ART=" + (cover.as_posix() if cover else ""))
-    run(["cmake", "-S", str(ROOT), "-B", str(cpu), *initial, *common,
+    run(configure_command("cmake", ROOT, cpu, [*initial, *common,
          *("-D" + definition for definition in cmake_definitions(providers)),
-         *("-D" + definition for definition in args.cmake_definition), *product_definition],environment=gpu_environment)
+         *("-D" + definition for definition in args.cmake_definition), *product_definition], generator=None, env=gpu_environment), environment=gpu_environment)
     verify_cache(cpu / "CMakeCache.txt", providers)
     if args.configure_only:
         print('Product generation and configuration complete; no title compilation or package created.',flush=True)
         return 0
     targets = ["wiillr-native"] if game else list(TOOLS)
-    run(["cmake", "--build", str(cpu), "--config", "Release", "--parallel", str(args.jobs), "--target", *targets],environment=gpu_environment)
+    run(build_command("cmake", cpu, targets, config="Release", jobs=args.jobs),environment=gpu_environment)
     extension = ".exe" if os.name == "nt" else ""
     products = {"product": args.product, "version": args.version, "arch": arch,
                 "engine": {"source_revision": subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip()},
@@ -469,8 +470,7 @@ def main(argv: list[str] | None = None) -> int:
         copy_product(native, binary / ("wiillr-native" + extension))
         if os.name != "nt":
             configure_graphics()
-        run(["cmake", "--build", str(graphics), "--config", "Release", "--parallel", str(args.jobs),
-             "--target", "gcnllr-native-gx"], environment=gpu_environment)
+        run(build_command("cmake", graphics, "gcnllr-native-gx", config="Release", jobs=args.jobs), environment=gpu_environment)
         library = "gcnllr-native-gx.dll" if os.name == "nt" else "libgcnllr-native-gx." + ("dylib" if sys.platform == "darwin" else "so")
         if not (binary / library).is_file():
             raise ValueError("Native graphics target did not produce " + library)

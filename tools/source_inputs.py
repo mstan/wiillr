@@ -3,7 +3,7 @@
 from __future__ import annotations
 import hashlib,json,os,re,subprocess,sys,tempfile
 from pathlib import Path
-from build import ROOT,digest,find_tool,run
+from build import ROOT,build_command,configure_command,digest,find_tool,run
 from product import load
 
 DONORS={
@@ -190,13 +190,13 @@ def prepare(product:dict,source:Path,backup:Path|None,directory:Path,jobs:int,co
     definitions+=['WIILLR_DSP_DONOR_SOURCE='+str(destination/'deps/recompcore'),
                   'WIILLR_DSP_HOST_SOURCE='+str(destination/'deps/bluewake')]
     providers=resolve(ROOT,None,False,definitions)
-    run(['cmake','-S',str(ROOT),'-B',str(tools),'-G','Ninja','-C',str(ROOT/'cmake/ReleaseBuild.cmake'),
+    run(configure_command('cmake', ROOT, tools, ['-C',str(ROOT/'cmake/ReleaseBuild.cmake'),
          '-DWIILLR_RELEASE_PRODUCT=wiillr','-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release',
          '-DWIILLR_SOURCE_TOOLS_ONLY=ON',
          *compiler_options,
-         *['-D'+value for value in cmake_definitions(providers)]],environment=environment)
+         *['-D'+value for value in cmake_definitions(providers)]], env=environment), environment=environment)
     reader='wiillr-disc-image' if disc else 'wiillr-nand-setup'
-    run(['cmake','--build',str(tools),'--parallel',str(jobs),'--target','dolrecomp',reader],environment=environment)
+    run(build_command('cmake', tools, ['dolrecomp', reader], jobs=jobs),environment=environment)
     setup=find_tool(tools,reader,extension)
     compiler=find_tool(tools,'dolrecomp',extension)
     # Both products compose their partner's native code. Read those original
