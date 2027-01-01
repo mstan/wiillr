@@ -256,7 +256,8 @@ def main(argv=None):
                 exe.chmod(0o755)
             if args.platform == "macos":
                 import plistlib
-                plist = {"CFBundleName": title, "CFBundleDisplayName": title, "CFBundleExecutable": name, "CFBundleIdentifier": "org.retroportingtoolkit." + args.product, "CFBundlePackageType": "APPL", "CFBundleShortVersionString": args.version, "CFBundleVersion": args.version, "NSHighResolutionCapable": True}
+                from macos.package_app import bundle_info
+                plist = bundle_info(title, "org.retroportingtoolkit." + args.product, name, args.version)
                 (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist, sort_keys=True))
         else:
             module_path = repo / "tools/developer_bundle.py"
